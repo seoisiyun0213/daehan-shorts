@@ -576,6 +576,46 @@ input[type='range'] {
 }
 
 /* ── 성우 선택 ────────────────────────────────────────────── */
+.voice-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.voice-group {
+  padding: 10px 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+.voice-group-gemini {
+  border-color: rgba(124, 92, 255, 0.38);
+  background: linear-gradient(180deg, rgba(124, 92, 255, 0.1), rgba(124, 92, 255, 0.02));
+}
+.voice-group-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 2px 9px;
+}
+.voice-group-head strong {
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+.voice-group-head em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+}
+.voice-group-warn {
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffd58a;
+  background: rgba(255, 180, 60, 0.14);
+  border: 1px solid rgba(255, 180, 60, 0.34);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
 .voice-pills {
   display: flex;
   gap: 8px;

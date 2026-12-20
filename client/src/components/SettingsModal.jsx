@@ -80,11 +80,26 @@ export default function SettingsModal({
               기본 성우 목소리 <em>{voices.length}명 · 미리듣기는 2단계 목소리 목록에서</em>
             </span>
             <select className="input" value={voice} onChange={(e) => setVoice(e.target.value)}>
-              {voices.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name} ({v.gender}) — {v.desc}
-                </option>
-              ))}
+              {voices.some((v) => (v.provider || (v.id.startsWith('gemini-') ? 'gemini' : 'msedge-tts')) === 'gemini') && (
+                <optgroup label="✨ Gemini AI 성우 (자연스러운 스튜디오 톤)">
+                  {voices
+                    .filter((v) => (v.provider || (v.id.startsWith('gemini-') ? 'gemini' : 'msedge-tts')) === 'gemini')
+                    .map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name} ({v.gender}) — {v.desc}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              <optgroup label="⚡ 기본 무료 성우 (키 없이 바로 사용)">
+                {voices
+                  .filter((v) => (v.provider || (v.id.startsWith('gemini-') ? 'gemini' : 'msedge-tts')) !== 'gemini')
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name} ({v.gender}) — {v.desc}
+                    </option>
+                  ))}
+              </optgroup>
             </select>
           </label>
 
@@ -94,7 +109,7 @@ export default function SettingsModal({
               <code>YOUTUBE_REDIRECT_URI</code>를 넣으면 플랫폼 내보내기 패널에서 계정 연결 후 비공개·예약·공개 업로드를 할 수 있어요.
             </p>
             <p>
-              <strong>서버 Gemini 키(선택)</strong> — <code>GEMINI_API_KEY</code>를 Render 환경변수에 넣으면 방문자 모두가 키 입력 없이 AI 대본을 쓸 수 있어요.
+              <strong>서버 Gemini 키</strong> — <code>GEMINI_API_KEY</code>를 Render 환경변수에 넣으면 방문자 모두가 키 입력 없이 AI 대본과 ✨ Gemini AI 성우를 바로 쓸 수 있어요. (키가 없거나 한도 초과 시 기본 무료 성우로 자동 대체)
             </p>
           </div>
         </div>

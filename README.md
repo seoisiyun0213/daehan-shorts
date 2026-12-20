@@ -29,15 +29,18 @@
 - 결과: `{scenes:[{title, narration, subtitle(2줄), imageUrl, motion(zoom-in|zoom-out|pan), durationSec}], metadata, provider, model, targetDurationSec, durationProfile}` + **유튜브 쇼츠 / 인스타그램 릴스 / 네이버 클립** 제목·설명·태그·해시태그
 - API 키가 없거나 Gemini가 모두 실패해도 **규칙 기반 구어체 기본 대본**으로 바로 영상을 만들 수 있습니다. (같은 30/45/60초 씬 수·글자 수 규칙 적용)
 
-### 3. 무료 한국어 AI 성우 TTS (8명 · 미리듣기)
-- 1순위 **msedge-tts** (Microsoft Edge 읽기 기능, 무료) — 실제 합성·재생을 테스트해 성공한 음성만 등록:
-  - 한국어 전용: `ko-KR-SunHiNeural`(선희·여성), `ko-KR-InJoonNeural`(인준·남성), `ko-KR-HyunsuMultilingualNeural`(현수·남성)
-  - 멀티링구얼(한국어 자동 감지): `en-US-AvaMultilingualNeural`(아바·여성), `en-US-EmmaMultilingualNeural`(엠마·여성), `en-US-AndrewMultilingualNeural`(앤드루·남성), `en-US-BrianMultilingualNeural`(브라이언·남성), `en-AU-WilliamMultilingualNeural`(윌리엄·남성)
-  - ※ `ko-KR-BongJin/GookMin/JiMin/SeoHyeon/SoonBok/YuJinNeural`은 Azure 유료 전용이라 Edge 무료 읽기 서비스에서 거절(close 1007)되어 제외했습니다.
-- **🔊 미리듣기**: `GET /api/tts/voices` 목록 + `POST /api/tts/preview` 로 짧은 샘플 대사("안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!")를 바로 재생
-- 실패 시 **Google TTS** 자동 폴백
-- 실제 MP3 길이를 측정해 장면 길이·자막을 자동 싱크합니다.
-- 전수 검증: `node tools/verify-voices.mjs` (등록된 8명 모두 msedge-tts MP3 > 1KB 생성 확인)
+### 3. ✨ Gemini AI 성우 + ⚡ 기본 무료 한국어 AI 성우 TTS (11명 · 미리듣기)
+- **✨ Gemini AI 성우 (8명, `provider: "gemini"`)**: 서버 `GEMINI_API_KEY`로 Google Gemini TTS(스튜디오급 자연스러운 한국어 음성)를 사용합니다. 실제 Gemini TTS로 한국어 샘플을 합성해 발음·전달력을 확인한 서울 표준어 스튜디오 성우 8명:
+  - 여성: **하은** `ko-kr-commercial-12`(밝고 경쾌한 쇼츠 추천), **지민** `ko-kr-podcaster-1`(또렷한 아나운서형), **서윤** `ko-kr-storyteller-4`(따뜻한 스토리텔링), **유나** `ko-kr-training-3`(활기찬 친근형)
+  - 남성: **민준** `ko-kr-storyteller-8`(밝고 경쾌한 청년), **도윤** `ko-kr-podcaster-8`(신뢰감 있는 정보형), **재민** `ko-kr-commercial-10`(따뜻하고 편안한 20대), **성훈** `ko-kr-training-4`(중저음 신뢰형)
+  - **모델 우선순위**: `gemini-3.8-flash-tts`(Interactions API + `speech_metadata.style`로 "밝고 또렷하고 친근한 한국어 쇼츠 크리에이터" 톤 지시) → `gemini-3.8-flash-lite-tts` → `gemini-3.1-flash-tts-preview` → `gemini-2.5-flash-preview-tts` (미지원·429·실패 시 다음 모델로 자동 폴백). 구형 모델은 한국어 라이브러리 음성을 30개 기본(prebuilt) 음성(`Kore`/`Puck`/`Charon`)으로 자동 매핑합니다.
+  - Gemini가 돌려주는 WAV(`audio/wav`) / raw L16 PCM(`audio/l16; rate=24000; channels=1`)을 `ffmpeg-static`으로 **MP3(`-ar 24000 -ac 1 -b:a 128k`)**로 변환해 기존 미리듣기·씬 길이 측정·MP4 렌더링과 100% 호환됩니다.
+  - Gemini 실패·한도 초과 시 같은 성별의 기본 무료 성우(**선희**/ **인준**)로 자동 폴백합니다.
+- **⚡ 기본 무료 성우 (3명, `provider: "msedge-tts"`, 키 없이 바로 사용)**: 한국어 전용 `ko-KR-SunHiNeural`(선희·여성·추천), `ko-KR-InJoonNeural`(인준·남성), `ko-KR-HyunsuMultilingualNeural`(현수·남성). 한국어 억양이 섞이던 영어 멀티링구얼 5명(아바·엠마·앤드루·브라이언·윌리엄)은 목록에서 제거하고, 예전 저장값은 선희·인준으로 연결합니다.
+- **🔊 미리듣기**: `GET /api/tts/voices` 목록 + `POST /api/tts/preview` 로 짧은 샘플 대사("안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!")를 바로 재생 (모든 성우 카드에 동일한 미리듣기 버튼)
+- UI(2단계): **✨ Gemini AI 성우**와 **⚡ 기본 무료 성우** 그룹을 구분해 표시하고, Gemini 키가 실제로 적용됐으면 기본 성우가 ✨ Gemini AI 성우(하은)가 됩니다.
+- Edge TTS 실패 시 **Google TTS** 자동 폴백, 실제 MP3 길이를 측정해 장면 길이·자막을 자동 싱크합니다.
+- 기본 무료 성우 검증: `node tools/verify-voices.mjs` (한국어 전용 3명 msedge-tts MP3 > 1KB 생성 확인)
 
 ### 4. 슈퍼쇼츠 스타일 9:16 스튜디오 편집기 & MP4 렌더링
 - 모던 다크 스튜디오 UI: 블로그 URL → AI 대본 → 씬별 대사·자막·사진·목소리·움직임 편집 → **9:16 실시간 미리보기(모션·자막·성우 음성·BGM)** → 렌더링
@@ -112,7 +115,8 @@ npm run dev          # Vite 개발서버 :5173 ( /api 프록시 )
 
 | 변수 | 설명 |
 | --- | --- |
-| `GEMINI_API_KEY` | 서버 공용 Gemini API 키. 없으면 UI 설정에서 브라우저 키 입력 또는 기본 대본 사용 |
+| `GEMINI_API_KEY` | 서버 공용 Gemini API 키. AI 대본과 ✨ Gemini AI 성우 TTS에 사용(없으면 브라우저 키 입력 또는 기본 대본·기본 무료 성우로 자동 대체) |
+| `GEMINI_TTS_MODELS` | Gemini TTS 모델 순서 재정의(쉼표 구분). 기본: `gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts` |
 | `GEMINI_MODELS` | 모델 순서 재정의(쉼표 구분). 기본은 최고 모델 우선: `gemini-4-hydrogen,gemini-4-helium,gemini-helium,gemini-4-neon,gemini-4-carbon,gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash,gemini-3.1-flash-lite,gemini-3.0-flash,gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash` |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | YouTube 업로드용 Google OAuth 클라이언트 |
 | `YOUTUBE_REDIRECT_URI` | 기본값 `${PUBLIC_URL}/api/youtube/callback` (Google Cloud Console에 동일하게 등록) |
@@ -129,13 +133,13 @@ npm run dev          # Vite 개발서버 :5173 ( /api 프록시 )
 | --- | --- | --- |
 | GET | `/healthz` | 헬스 체크 (200 `{ok:true,…}`) |
 | GET | `/api/config` | 버전·성우·목표 길이·Gemini 모델 우선순위·BGM·YouTube 설정 상태 |
-| GET | `/api/tts/voices` | 무료 성우 목록(성별·톤 설명·미리듣기 문구) |
+| GET | `/api/tts/voices` | 성우 목록(✨ Gemini 8 + ⚡ 기본 무료 3 · 성별·톤 설명·provider·미리듣기 문구) |
 | POST | `/api/scrape-blog` | `{url}` → `{title, text, images:[{url,proxyUrl}], url, …}` |
 | GET | `/api/proxy-image?url=` | 네이버 이미지 프록시 |
 | POST | `/api/upload-image` | `{dataUrl}` → `{url:'/api/files/…'}` |
 | POST | `/api/generate-script` | `{text,title,images,url,geminiApiKey?,model?,targetDurationSec?}` (30~60, 기본 45) → `{scenes,metadata,provider,model,targetDurationSec,durationProfile,warning}` |
-| POST | `/api/tts` | `{text,voice}` → `{audioId,audioUrl,durationSec,provider}` |
-| POST | `/api/tts/preview` | `{voice}` → 성우 미리듣기 샘플 `{audioId,audioUrl,durationSec,voice,voiceName,previewText,cached}` |
+| POST | `/api/tts` | `{text,voice}` → `{audioId,audioUrl,durationSec,provider,model,voice,requestedVoice,fallback,warning}` |
+| POST | `/api/tts/preview` | `{voice}` → 성우 미리듣기 샘플 `{audioId,audioUrl,durationSec,voice,requestedVoice,voiceName,provider,fallback,previewText,cached}` |
 | GET | `/api/audio/:id` | TTS MP3 |
 | POST | `/api/render-video` | `{scenes:[{title,narration,subtitle,imageUrl,motion,durationSec,audioId?}],voice,bgm,bgmVolume}` → 202 `{jobId,status}` (`?wait=1` 이면 동기 대기) |
 | GET | `/api/render-video/:jobId` | 진행률·상태·결과 |
@@ -150,14 +154,15 @@ npm run dev          # Vite 개발서버 :5173 ( /api 프록시 )
 
 ### 백엔드 통합 테스트 — `npm test`
 
-실제 네트워크로 아래를 끝까지 검증합니다(32개 전부 통과):
+실제 네트워크로 아래를 끝까지 검증합니다(39개 전부 통과):
 
 - 실제 네이버 블로그(`https://m.blog.naver.com/elevator119_`) → 최신 글 스크래핑(제목·본문·사진 8장) + 이미지 프록시 200
 - 로컬 사진 업로드/조회, 잘못된 입력 400/415 처리
 - AI 대본: 키 없는 기본 대본 5씬 + 메타데이터, **모의 Gemini 서버로 모델 폴백(최고 모델 404 → 2.5-flash 429 → 2.5-flash-lite 200)** 검증, 모델 우선순위(gemini-4-hydrogen 1순위)
 - **30/45/60초 목표 대본**: 로컬 대본 씬 수(4~5 / 5~6 / 7~8)·씬당 글자 수(45~65 / 60~80 / 65~90)·구어체 종결·2줄 자막 확인 + Gemini 프롬프트 지침(구어체·60초·7~8개·65~90자) 확인
 - 한국어 TTS: 선희(여)·인준(남) MP3 생성 + ffprobe 길이와 API 길이 일치(±0.4초)
-- **성우 확대·미리듣기**: `GET /api/tts/voices` 8명 목록 + `POST /api/tts/preview` 신규 성우(아바) MP3(>1KB)·캐시 + 등록된 8명 전수 msedge-tts MP3(>1KB) 생성
+- **성우 목록·미리듣기**: `GET /api/tts/voices` 11명(✨ Gemini 8 + ⚡ 기본 무료 3, 영어 멀티링구얼 제외) + `POST /api/tts/preview` MP3(>1KB)·캐시 + 11명 전수 미리듣기(키 미설정 시 Gemini 성우는 같은 성별 기본 성우로 폴백)
+- **✨ Gemini TTS (모의 Gemini 서버)**: 3.8 Flash 429 → 3.8 Flash-Lite(WAV/raw L16 PCM) 자동 폴백 + **PCM→MP3(24kHz·모노·128k)** `ffprobe` 확인, `speech_metadata.style` 쇼츠 스타일 지시 전달, 구형 3.1 모델 `generateContent` 경로 + 라이브러리 음성→prebuilt(`Kore`/`Puck`) 매핑, Gemini 전체 실패 시 자동 Edge TTS(선희/인준) 폴백
 - **MP4 렌더링**: 5씬(56.8초) 실제 파일 생성 → `ffprobe`로 **h264 720×1280 30fps + aac**, 길이 일치, 다운로드 200 확인 (BGM 포함)
 - YouTube 미설정 안내(400), BGM 스트림 200
 

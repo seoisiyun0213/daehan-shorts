@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { HttpError, errorBody } from './lib/errors.js';
 import { scrapeNaverBlog, fetchImageBuffer, parseBlogUrl, proxyUrlFor, isAllowedImageUrl } from './lib/scraper.js';
 import { generateScript, TARGET_DURATIONS, TARGET_DURATION_DEFAULT, TARGET_DURATION_MIN, TARGET_DURATION_MAX, DEFAULT_GEMINI_MODELS } from './lib/gemini.js';
-import { synthesizeSpeech, synthesizePreview, VOICES, DEFAULT_VOICE, PREVIEW_TEXT, resolveAudio } from './lib/tts.js';
+import { synthesizeSpeech, synthesizePreview, publicVoices, defaultVoiceId, PREVIEW_TEXT, resolveAudio, GEMINI_TTS_MODELS } from './lib/tts.js';
 import { createRenderJob, getRenderJob, publicJob, getVideoEntry, BGM_TRACKS, BGM_DIR, ffmpegInfo } from './lib/renderer.js';
 import { saveBuffer, getEntry, storeStats, DATA_DIR } from './lib/store.js';
 import { youtubeStatus, buildAuthUrl, handleOAuthCallback, uploadToYouTube, disconnectYouTube, youtubeConfigured } from './lib/youtube.js';
@@ -46,14 +46,16 @@ app.get('/healthz', (req, res) => {
 });
 
 app.get('/api/config', (req, res) => {
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
   res.json({
     ok: true,
     version: APP_VERSION,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured,
     youtube: youtubeStatus(),
-    voices: VOICES,
-    defaultVoice: DEFAULT_VOICE,
+    voices: publicVoices(),
+    defaultVoice: defaultVoiceId(geminiConfigured),
     previewText: PREVIEW_TEXT,
+    geminiTtsModels: GEMINI_TTS_MODELS,
     targetDurations: TARGET_DURATIONS,
     targetDurationDefault: TARGET_DURATION_DEFAULT,
     targetDurationRange: [TARGET_DURATION_MIN, TARGET_DURATION_MAX],
@@ -64,17 +66,22 @@ app.get('/api/config', (req, res) => {
 });
 
 app.get('/api/voices', (req, res) => {
-  res.json({ ok: true, voices: VOICES, defaultVoice: DEFAULT_VOICE });
+  const voices = publicVoices();
+  res.json({ ok: true, voices, defaultVoice: defaultVoiceId(Boolean(process.env.GEMINI_API_KEY)) });
 });
 
-// 무료 한국어 성우 목록 (성별·톤 설명·미리듣기 문구 포함)
+// 한국어 성우 목록 (✨ Gemini AI 성우 8명 + ⚡ 기본 무료 성우 3명 · provider 로 구분)
 app.get('/api/tts/voices', (req, res) => {
+  const voices = publicVoices();
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY);
   res.json({
     ok: true,
-    voices: VOICES,
-    defaultVoice: DEFAULT_VOICE,
+    voices,
+    defaultVoice: defaultVoiceId(geminiConfigured),
     previewText: PREVIEW_TEXT,
-    count: VOICES.length,
+    geminiConfigured,
+    geminiTtsModels: GEMINI_TTS_MODELS,
+    count: voices.length,
   });
 });
 

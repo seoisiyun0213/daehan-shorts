@@ -1,6 +1,6 @@
 {
   "name": "daehan-shorts",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "대한승강기 네이버 블로그 글을 9:16 세로 쇼츠 영상으로 자동 제작하는 슈퍼쇼츠 스타일 스튜디오 웹앱",

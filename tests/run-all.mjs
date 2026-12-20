@@ -97,6 +97,105 @@ async function startMockGemini() {
   return { server, base: `http://127.0.0.1:${port}`, requests };
 }
 
+// 모의 Gemini TTS 서버 — WAV(3.8 Flash) / raw L16 PCM(3.8 Flash-Lite·3.1·2.5) 응답과 429·500 오류를 재현한다.
+function makeToneAudio(seconds = 1.2, freq = 440) {
+  const sampleRate = 24000;
+  const n = Math.floor(sampleRate * seconds);
+  const pcm = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i += 1) pcm.writeInt16LE(Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * 5000), i * 2);
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return { wav: Buffer.concat([header, pcm]), pcm, sampleRate };
+}
+
+async function startMockGeminiTts() {
+  const tone = makeToneAudio(1.2, 440);
+  const state = { mode: 'ok', interactions: [], generate: [], failModels: new Set() };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d));
+    req.on('end', () => {
+      let parsed = {};
+      try {
+        parsed = JSON.parse(body || '{}');
+      } catch {
+        /* ignore */
+      }
+      const url = String(req.url || '');
+      const sendJson = (status, obj) => {
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(obj));
+      };
+      if (state.mode === 'fail') {
+        sendJson(500, { error: { code: 500, message: 'mock gemini tts failure' } });
+        return;
+      }
+      if (url.startsWith('/v1beta/interactions')) {
+        const model = parsed.model || '';
+        const voice = parsed?.generation_config?.speech_config?.[0]?.voice || '';
+        const content = parsed?.input?.[0]?.content?.[0] || {};
+        const style = content?.annotations?.[0]?.style || '';
+        const text = content?.text || '';
+        state.interactions.push({ model, voice, style, text });
+        const quotaHit = state.failModels.has(model) || (state.mode === 'first429' && state.interactions.length === 1);
+        if (quotaHit) {
+          sendJson(429, { error: { code: 429, message: 'Quota exceeded for mock' } });
+          return;
+        }
+        if (model.includes('lite')) {
+          sendJson(200, {
+            id: 'mock',
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/l16; rate=24000; channels=1', data: tone.pcm.toString('base64') }] }],
+          });
+        } else {
+          sendJson(200, {
+            id: 'mock',
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'audio', mime_type: 'audio/wav', data: tone.wav.toString('base64') }] }],
+          });
+        }
+        return;
+      }
+      const m = url.match(/\/v1beta\/models\/([^/:]+):generateContent/);
+      if (m) {
+        const model = decodeURIComponent(m[1]);
+        const voice = parsed?.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName || '';
+        const text = parsed?.contents?.[0]?.parts?.[0]?.text || '';
+        state.generate.push({ model, voice, text });
+        if (state.failModels.has(model)) {
+          sendJson(429, { error: { code: 429, message: 'Quota exceeded for mock' } });
+          return;
+        }
+        sendJson(200, {
+          candidates: [
+            {
+              content: { parts: [{ inlineData: { mimeType: 'audio/l16; rate=24000; channels=1', data: tone.pcm.toString('base64') } }] },
+              finishReason: 'STOP',
+            },
+          ],
+        });
+        return;
+      }
+      sendJson(404, { error: { code: 404, message: `mock: not found ${url}` } });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, base: `http://127.0.0.1:${server.address().port}`, state };
+}
+
 async function startServer(env) {
   const port = 3400 + Math.floor(Math.random() * 500);
   const child = spawn(process.execPath, ['server/index.js'], {
@@ -161,12 +260,19 @@ async function main() {
       assert.equal(data.ok, true);
       assert.equal(data.service, 'daehan-shorts');
     });
-    await test('GET /api/config → 성우 3명·BGM 4종·렌더 규격', async () => {
+    await test('GET /api/config → 성우 11명(✨ Gemini 8 + ⚡ 기본 3)·BGM 4종·렌더 규격', async () => {
       const { res, data } = await jfetch(`${base}/api/config`);
       assert.equal(res.status, 200);
-      assert.ok(data.voices.length >= 3);
+      assert.equal(data.voices.length, 11, `voices ${data.voices.length}`);
+      assert.equal(data.voices.filter((v) => v.provider === 'gemini').length, 8);
+      assert.equal(data.voices.filter((v) => v.provider === 'msedge-tts').length, 3);
       assert.ok(data.voices.some((v) => v.id === 'ko-KR-SunHiNeural'));
       assert.ok(data.voices.some((v) => v.id === 'ko-KR-InJoonNeural'));
+      assert.ok(data.voices.some((v) => v.id === 'ko-KR-HyunsuMultilingualNeural'));
+      assert.ok(!data.voices.some((v) => /^en-/i.test(v.id)), '영어 멀티링구얼 성우는 목록에서 제외');
+      assert.equal(data.geminiConfigured, false);
+      assert.equal(data.defaultVoice, 'ko-KR-SunHiNeural');
+      assert.deepEqual(data.geminiTtsModels, ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts', 'gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts']);
       assert.ok(data.bgm.length >= 3);
       assert.equal(data.render.width, 720);
       assert.equal(data.render.height, 1280);
@@ -427,28 +533,36 @@ async function main() {
       assert.equal(res.status, 400);
     });
 
-    section('3-2. 무료 성우 확대 + 미리듣기 API');
-    await test('GET /api/tts/voices → 성별·톤 설명·미리듣기 문구가 있는 성우 목록', async () => {
+    section('3-2. 성우 목록(✨ Gemini 8 + ⚡ 기본 3) + 미리듣기 API');
+    await test('GET /api/tts/voices → Gemini·무료 성우 구분 + 한국어 이름·성별·톤 설명', async () => {
       const { res, data } = await jfetch(`${base}/api/tts/voices`);
       assert.equal(res.status, 200);
-      assert.ok(Array.isArray(data.voices) && data.voices.length >= 8, `voices ${data.voices?.length}`);
+      assert.equal(data.count, 11);
+      assert.ok(Array.isArray(data.voices) && data.voices.length === 11, `voices ${data.voices?.length}`);
       for (const v of data.voices) {
         assert.ok(v.id && v.name && v.gender && v.desc && v.tone, `voice fields: ${JSON.stringify(v)}`);
         assert.ok(['여성', '남성'].includes(v.gender));
         assert.ok(v.desc.length >= 8);
+        assert.ok(['gemini', 'msedge-tts'].includes(v.provider), `provider ${v.provider}`);
       }
-      assert.ok(data.voices.some((v) => v.id === 'ko-KR-SunHiNeural'));
-      assert.ok(data.voices.some((v) => v.id === 'en-US-AvaMultilingualNeural'));
-      assert.ok(data.voices.some((v) => v.id === 'en-US-AndrewMultilingualNeural'));
-      assert.ok(data.voices.some((v) => v.id === 'en-US-EmmaMultilingualNeural'));
+      const geminiVoices = data.voices.filter((v) => v.provider === 'gemini');
+      const edgeVoices = data.voices.filter((v) => v.provider === 'msedge-tts');
+      assert.equal(geminiVoices.length, 8);
+      assert.ok(geminiVoices.length >= 6 && geminiVoices.length <= 8);
+      assert.ok(geminiVoices.some((v) => v.gender === '여성') && geminiVoices.some((v) => v.gender === '남성'));
+      assert.deepEqual(edgeVoices.map((v) => v.id).sort(), ['ko-KR-HyunsuMultilingualNeural', 'ko-KR-InJoonNeural', 'ko-KR-SunHiNeural'].sort());
+      assert.ok(edgeVoices.every((v) => v.provider === 'msedge-tts'));
+      assert.ok(!data.voices.some((v) => /^en-/i.test(v.id)), '영어 멀티링구얼 5명은 목록에서 제거');
       assert.equal(data.defaultVoice, 'ko-KR-SunHiNeural');
+      assert.equal(data.geminiConfigured, false);
       assert.equal(data.previewText, '안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!');
     });
-    await test('POST /api/tts/preview → 신규 성우(아바) 미리듣기 MP3 (>1KB) + 캐시', async () => {
-      const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'en-US-AvaMultilingualNeural' } });
+    await test('POST /api/tts/preview → 기본 성우(선희) 미리듣기 MP3 (>1KB) + 캐시', async () => {
+      const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'ko-KR-SunHiNeural' } });
       assert.equal(res.status, 200, JSON.stringify(data));
-      assert.equal(data.voice, 'en-US-AvaMultilingualNeural');
-      assert.equal(data.voiceName, '아바');
+      assert.equal(data.voice, 'ko-KR-SunHiNeural');
+      assert.equal(data.voiceName, '선희');
+      assert.equal(data.provider, 'msedge-tts');
       assert.equal(data.previewText, '안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!');
       assert.ok(data.audioUrl.startsWith('/api/audio/'));
       assert.ok(data.durationSec > 2 && data.durationSec < 12, `dur ${data.durationSec}`);
@@ -457,19 +571,41 @@ async function main() {
       assert.match(r2.headers.get('content-type') || '', /audio\/mpeg/);
       const buf = Buffer.from(await r2.arrayBuffer());
       assert.ok(buf.length > 1024, `bytes ${buf.length}`);
-      const again = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'en-US-AvaMultilingualNeural' } });
+      const again = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'ko-KR-SunHiNeural' } });
       assert.equal(again.res.status, 200);
       assert.equal(again.data.audioId, data.audioId);
       assert.equal(again.data.cached, true);
     });
-    await test('등록된 모든 성우 전수 미리듣기 → 전부 msedge-tts MP3(>1KB) 생성', async () => {
+    await test('키 미설정 시 Gemini 성우 미리듣기 → 같은 성별 기본 무료 성우(선희/인준)로 자동 폴백', async () => {
+      const female = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'gemini-ko-kr-commercial-12' } });
+      assert.equal(female.res.status, 200, JSON.stringify(female.data));
+      assert.equal(female.data.requestedVoice, 'gemini-ko-kr-commercial-12');
+      assert.equal(female.data.voice, 'ko-KR-SunHiNeural');
+      assert.equal(female.data.provider, 'msedge-tts');
+      assert.equal(female.data.fallback, true);
+      assert.match(female.data.warning, /GEMINI_API_KEY/);
+      assert.ok(female.data.durationSec > 1.5);
+      const male = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'gemini-ko-kr-storyteller-8' } });
+      assert.equal(male.res.status, 200, JSON.stringify(male.data));
+      assert.equal(male.data.voice, 'ko-KR-InJoonNeural');
+      assert.equal(male.data.fallback, true);
+    });
+    await test('등록된 모든 성우 전수 미리듣기 → 전부 MP3(>1KB) 생성 (키 없으면 Gemini 성우는 기본 성우로 폴백)', async () => {
       const { data: list } = await jfetch(`${base}/api/tts/voices`);
       for (const v of list.voices) {
         // eslint-disable-next-line no-await-in-loop
         const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: v.id } });
         assert.equal(res.status, 200, `${v.id}: ${JSON.stringify(data)}`);
-        assert.equal(data.voice, v.id);
-        assert.equal(data.provider, 'msedge-tts', `${v.id} provider ${data.provider}`);
+        assert.equal(data.requestedVoice, v.id);
+        assert.equal(data.voiceName, v.name);
+        if (v.provider === 'gemini') {
+          assert.equal(data.fallback, true, `${v.id} fallback`);
+          assert.equal(data.voice, v.gender === '여성' ? 'ko-KR-SunHiNeural' : 'ko-KR-InJoonNeural', `${v.id} fallback voice ${data.voice}`);
+        } else {
+          assert.equal(data.voice, v.id);
+          assert.equal(data.provider, 'msedge-tts', `${v.id} provider ${data.provider}`);
+          assert.equal(data.fallback, false);
+        }
         assert.ok(data.durationSec > 1.5, `${v.id} dur ${data.durationSec}`);
         // eslint-disable-next-line no-await-in-loop
         const r = await fetch(`${base}${data.audioUrl}`);
@@ -478,6 +614,7 @@ async function main() {
         const buf = Buffer.from(await r.arrayBuffer());
         assert.ok(buf.length > 1024, `${v.id} bytes ${buf.length}`);
       }
+      assert.equal(list.voices.length, 11);
     });
     await test('POST /api/tts/preview 알 수 없는 성우 → 기본 성우(선희)로 대체', async () => {
       const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'no-such-voice' } });
@@ -485,6 +622,150 @@ async function main() {
       assert.equal(data.voice, 'ko-KR-SunHiNeural');
       assert.ok(data.audioUrl);
     });
+    await test('제거된 멀티링구얼 성우(아바) 요청 → 한국어 전용 선희로 연결', async () => {
+      const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'en-US-AvaMultilingualNeural' } });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.requestedVoice, 'ko-KR-SunHiNeural');
+      assert.equal(data.voice, 'ko-KR-SunHiNeural');
+    });
+
+    section('3-3. ✨ Gemini TTS (모의 Gemini · WAV/PCM→MP3 · 모델·성우 자동 폴백)');
+    const mockTts = await startMockGeminiTts();
+    const geminiServer = await startServer({
+      GEMINI_API_BASE: mockTts.base,
+      GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_TTS_MODELS: 'gemini-3.8-flash-tts,gemini-3.8-flash-lite-tts',
+    });
+    const gemini31Server = await startServer({
+      GEMINI_API_BASE: mockTts.base,
+      GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_TTS_MODELS: 'gemini-3.1-flash-tts-preview',
+    });
+    const geminiFailServer = await startServer({
+      GEMINI_API_BASE: mockTts.base,
+      GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_TTS_MODELS: 'gemini-3.8-flash-tts',
+    });
+    try {
+      await test('Gemini 키 연결 시 /api/config·/api/tts/voices → geminiConfigured true, 기본 성우가 Gemini AI 성우', async () => {
+        const { res, data } = await jfetch(`${geminiServer.base}/api/config`);
+        assert.equal(res.status, 200);
+        assert.equal(data.geminiConfigured, true);
+        assert.equal(data.defaultVoice, 'gemini-ko-kr-commercial-12');
+        assert.equal(data.voices.filter((v) => v.provider === 'gemini').length, 8);
+        const list = await jfetch(`${geminiServer.base}/api/tts/voices`);
+        assert.equal(list.data.geminiConfigured, true);
+        assert.equal(list.data.defaultVoice, 'gemini-ko-kr-commercial-12');
+        assert.equal(list.data.count, 11);
+      });
+      await test('3.8 Flash TTS 429 → 3.8 Flash-Lite(raw L16 PCM) 자동 폴백 + PCM→MP3(24kHz·모노·128k)', async () => {
+        mockTts.state.mode = 'first429';
+        mockTts.state.interactions.length = 0;
+        const text = '엘리베이터 비상통화장치 교체 현장, 핵심만 빠르게 알려드릴게요.';
+        const { res, data } = await jfetch(`${geminiServer.base}/api/tts`, { body: { text, voice: 'gemini-ko-kr-commercial-12' } });
+        assert.equal(res.status, 200, JSON.stringify(data));
+        assert.equal(data.provider, 'gemini');
+        assert.equal(data.model, 'gemini-3.8-flash-lite-tts');
+        assert.equal(data.requestedVoice, 'gemini-ko-kr-commercial-12');
+        assert.equal(data.voice, 'gemini-ko-kr-commercial-12');
+        assert.equal(data.voiceName, '하은');
+        assert.equal(data.fallback, false);
+        assert.ok(!data.warning, `warning ${data.warning}`);
+        // 1차 3.8 Flash(429) → 2차 3.8 Flash-Lite(성공): 둘 다 한국어 라이브러리 음성 + 쇼츠 스타일 지시를 보냈다
+        assert.equal(mockTts.state.interactions.length, 2, JSON.stringify(mockTts.state.interactions));
+        assert.equal(mockTts.state.interactions[0].model, 'gemini-3.8-flash-tts');
+        assert.equal(mockTts.state.interactions[1].model, 'gemini-3.8-flash-lite-tts');
+        for (const req of mockTts.state.interactions) {
+          assert.equal(req.voice, 'ko-kr-commercial-12');
+          assert.equal(req.text, text);
+          assert.match(req.style, /쇼츠/);
+          assert.match(req.style, /밝고 또렷/);
+        }
+        const r2 = await fetch(`${geminiServer.base}${data.audioUrl}`);
+        assert.equal(r2.status, 200);
+        assert.match(r2.headers.get('content-type') || '', /audio\/mpeg/);
+        const buf = Buffer.from(await r2.arrayBuffer());
+        assert.ok(buf.length > 4000, `mp3 bytes ${buf.length}`);
+        const tmp = path.join(OUT_DIR, 'gemini-tts-sample.mp3');
+        fs.writeFileSync(tmp, buf);
+        const probe = ffprobeJson(tmp);
+        const a = probe.streams.find((s) => s.codec_type === 'audio');
+        assert.equal(a.codec_name, 'mp3');
+        assert.equal(Number(a.sample_rate), 24000);
+        assert.equal(Number(a.channels), 1);
+        assert.ok(Math.abs(Number(probe.format.bit_rate) - 128000) < 8000, `bitrate ${probe.format.bit_rate}`);
+        const real = Number(probe.format.duration);
+        assert.ok(real > 0.8 && real < 1.6, `duration ${real}`);
+        assert.ok(Math.abs(real - data.durationSec) < 0.35, `duration api=${data.durationSec} probe=${real}`);
+        // 성공한 Gemini 결과는 캐시된다
+        const again = await jfetch(`${geminiServer.base}/api/tts`, { body: { text, voice: 'gemini-ko-kr-commercial-12' } });
+        assert.equal(again.res.status, 200);
+        assert.equal(again.data.cached, true);
+        assert.equal(again.data.audioId, data.audioId);
+      });
+      await test('3.8 Flash TTS(WAV 응답) 미리듣기 → 스타일 지시(speech_metadata) + MP3', async () => {
+        mockTts.state.mode = 'ok';
+        mockTts.state.interactions.length = 0;
+        const { res, data } = await jfetch(`${geminiServer.base}/api/tts/preview`, { body: { voice: 'gemini-ko-kr-storyteller-8' } });
+        assert.equal(res.status, 200, JSON.stringify(data));
+        assert.equal(data.preview, true);
+        assert.equal(data.provider, 'gemini');
+        assert.equal(data.model, 'gemini-3.8-flash-tts');
+        assert.equal(data.voiceName, '민준');
+        assert.equal(mockTts.state.interactions.length, 1);
+        assert.equal(mockTts.state.interactions[0].model, 'gemini-3.8-flash-tts');
+        assert.equal(mockTts.state.interactions[0].voice, 'ko-kr-storyteller-8');
+        assert.match(mockTts.state.interactions[0].style, /쇼츠/);
+        assert.ok(data.durationSec > 0.8 && data.durationSec < 2, `dur ${data.durationSec}`);
+      });
+      await test('구형 TTS(gemini-3.1-flash-tts-preview · generateContent) → 라이브러리 음성을 prebuilt(Kore/Puck)로 매핑 + raw L16→MP3', async () => {
+        mockTts.state.generate.length = 0;
+        const f = await jfetch(`${gemini31Server.base}/api/tts`, { body: { text: '여성 성우 테스트 대사입니다.', voice: 'gemini-ko-kr-commercial-12' } });
+        assert.equal(f.res.status, 200, JSON.stringify(f.data));
+        assert.equal(f.data.provider, 'gemini');
+        assert.equal(f.data.model, 'gemini-3.1-flash-tts-preview');
+        assert.equal(f.data.voiceName, '하은');
+        assert.equal(mockTts.state.generate[0].model, 'gemini-3.1-flash-tts-preview');
+        assert.equal(mockTts.state.generate[0].voice, 'Kore');
+        const m = await jfetch(`${gemini31Server.base}/api/tts`, { body: { text: '남성 성우 테스트 대사입니다.', voice: 'gemini-ko-kr-storyteller-8' } });
+        assert.equal(m.res.status, 200, JSON.stringify(m.data));
+        assert.equal(m.data.provider, 'gemini');
+        assert.equal(mockTts.state.generate[1].voice, 'Puck');
+        const r = await fetch(`${gemini31Server.base}${m.data.audioUrl}`);
+        assert.equal(r.status, 200);
+        const buf = Buffer.from(await r.arrayBuffer());
+        const tmp31 = path.join(OUT_DIR, 'gemini-31-tts-sample.mp3');
+        fs.writeFileSync(tmp31, buf);
+        const probe = ffprobeJson(tmp31);
+        const a = probe.streams.find((s) => s.codec_type === 'audio');
+        assert.equal(a.codec_name, 'mp3');
+        assert.equal(Number(a.sample_rate), 24000);
+        assert.equal(Number(a.channels), 1);
+      });
+      await test('Gemini TTS 전체 실패(500) → 자동 Edge TTS 폴백(여성=선희 · 남성=인준) + 안내 문구', async () => {
+        mockTts.state.mode = 'fail';
+        const f = await jfetch(`${geminiFailServer.base}/api/tts`, { body: { text: '폴백 여성 테스트입니다.', voice: 'gemini-ko-kr-commercial-12' } });
+        assert.equal(f.res.status, 200, JSON.stringify(f.data));
+        assert.equal(f.data.requestedVoice, 'gemini-ko-kr-commercial-12');
+        assert.equal(f.data.voice, 'ko-KR-SunHiNeural');
+        assert.equal(f.data.provider, 'msedge-tts');
+        assert.equal(f.data.fallback, true);
+        assert.match(f.data.warning, /Gemini/);
+        assert.equal(f.data.voiceName, '하은');
+        assert.ok(f.data.durationSec > 0.5);
+        const m = await jfetch(`${geminiFailServer.base}/api/tts`, { body: { text: '폴백 남성 테스트입니다.', voice: 'gemini-ko-kr-storyteller-8' } });
+        assert.equal(m.res.status, 200, JSON.stringify(m.data));
+        assert.equal(m.data.voice, 'ko-KR-InJoonNeural');
+        assert.equal(m.data.provider, 'msedge-tts');
+        assert.equal(m.data.fallback, true);
+        mockTts.state.mode = 'ok';
+      });
+    } finally {
+      geminiServer.child.kill('SIGTERM');
+      gemini31Server.child.kill('SIGTERM');
+      geminiFailServer.child.kill('SIGTERM');
+      mockTts.server.close();
+    }
 
     section('4. 9:16 MP4 렌더링 (720×1280 · 성우 · 자막 · 모션 · BGM)');
     let renderJobId = null;

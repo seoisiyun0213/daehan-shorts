@@ -36,6 +36,11 @@ export default function SourcePanel({
         : '45초 세로 쇼츠용 5~6개 장면(훅 → 상황 → 해결 → 결과 → 안내)과 유튜브·인스타·네이버용 제목·해시태그를 한 번에 만들어요.';
   const fileRef = useRef(null);
   const hasSource = Boolean(source.text || source.title || source.images.length);
+  const providerOf = (v) => v.provider || (v.id.startsWith('gemini-') ? 'gemini' : 'msedge-tts');
+  const voiceGroups = [
+    { key: 'gemini', title: '✨ Gemini AI 성우', note: '자연스러운 스튜디오 톤 · 한국어 전용', items: voices.filter((v) => providerOf(v) === 'gemini') },
+    { key: 'edge', title: '⚡ 기본 무료 성우', note: '키 없이 바로 사용 · 한국어 전용', items: voices.filter((v) => providerOf(v) !== 'gemini') },
+  ].filter((g) => g.items.length);
 
   return (
     <section className="card">
@@ -207,45 +212,60 @@ export default function SourcePanel({
           <span className="field-label">
             🎙 성우 목소리 <em>{voices.length}명 · 🔊 미리듣기로 들어보고 고르세요</em>
           </span>
-          <div className="voice-pills">
-            {voices.map((v) => {
-              const playing = previewVoiceId === v.id;
-              const loading = previewLoadingId === v.id;
-              return (
-                <div key={v.id} className={`voice-card ${voice === v.id ? 'active' : ''}`}>
-                  <button
-                    type="button"
-                    className={`voice-pill ${voice === v.id ? 'active' : ''}`}
-                    onClick={() => setVoice(v.id)}
-                    title={v.desc}
-                    aria-pressed={voice === v.id}
-                    data-voice-id={v.id}
-                  >
-                    <span className="voice-emoji">{v.gender === '여성' ? '👩‍🎤' : '👨‍🎤'}</span>
-                    <span className="voice-text">
-                      <strong>
-                        {v.name}
-                        {v.badge && <i className="voice-badge">{v.badge}</i>}
-                      </strong>
-                      <em>
-                        {v.gender} · {v.desc}
-                      </em>
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`voice-preview-btn ${playing ? 'playing' : ''}`}
-                    onClick={() => onPreviewVoice(v)}
-                    disabled={loading}
-                    aria-label={`${v.name} 미리듣기`}
-                    title={`${v.name} 목소리 미리듣기`}
-                    data-preview-voice={v.id}
-                  >
-                    {loading ? <span className="spinner" /> : playing ? '⏹ 정지' : '🔊 미리듣기'}
-                  </button>
+          <div className="voice-groups">
+            {voiceGroups.map((g) => (
+              <div key={g.key} className={`voice-group voice-group-${g.key}`} data-voice-group={g.key}>
+                <div className="voice-group-head">
+                  <strong>{g.title}</strong>
+                  <em>
+                    {g.note} · {g.items.length}명
+                  </em>
+                  {g.key === 'gemini' && !geminiActive && (
+                    <span className="voice-group-warn">서버 Gemini 키 미설정 — 지금은 기본 무료 성우로 자동 대체돼요</span>
+                  )}
                 </div>
-              );
-            })}
+                <div className="voice-pills">
+                  {g.items.map((v) => {
+                    const playing = previewVoiceId === v.id;
+                    const loading = previewLoadingId === v.id;
+                    return (
+                      <div key={v.id} className={`voice-card ${voice === v.id ? 'active' : ''}`}>
+                        <button
+                          type="button"
+                          className={`voice-pill ${voice === v.id ? 'active' : ''}`}
+                          onClick={() => setVoice(v.id)}
+                          title={v.desc}
+                          aria-pressed={voice === v.id}
+                          data-voice-id={v.id}
+                        >
+                          <span className="voice-emoji">{v.gender === '여성' ? '👩‍🎤' : '👨‍🎤'}</span>
+                          <span className="voice-text">
+                            <strong>
+                              {v.name}
+                              {v.badge && <i className="voice-badge">{v.badge}</i>}
+                            </strong>
+                            <em>
+                              {v.gender} · {v.desc}
+                            </em>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`voice-preview-btn ${playing ? 'playing' : ''}`}
+                          onClick={() => onPreviewVoice(v)}
+                          disabled={loading}
+                          aria-label={`${v.name} 미리듣기`}
+                          title={`${v.name} 목소리 미리듣기`}
+                          data-preview-voice={v.id}
+                        >
+                          {loading ? <span className="spinner" /> : playing ? '⏹ 정지' : '🔊 미리듣기'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </div>

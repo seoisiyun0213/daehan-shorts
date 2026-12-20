@@ -13,14 +13,17 @@ const LS_VOICE = 'daehan-shorts:voice';
 const LS_TARGET = 'daehan-shorts:targetDuration';
 
 const FALLBACK_VOICES = [
-  { id: 'ko-KR-SunHiNeural', name: '선희', gender: '여성', desc: '밝고 또렷한 여성 · 시선을 끄는 훅에 잘 어울려요', badge: '추천' },
-  { id: 'ko-KR-InJoonNeural', name: '인준', gender: '남성', desc: '신뢰감 있는 뉴스 남성 · 현장·설명형 콘텐츠에 좋아요' },
-  { id: 'ko-KR-HyunsuMultilingualNeural', name: '현수', gender: '남성', desc: '차분한 설명형 남성 · 정보 전달에 안정적이에요' },
-  { id: 'en-US-AvaMultilingualNeural', name: '아바', gender: '여성', desc: '표정 풍부하고 친근한 여성 · 멀티링구얼(한국어 지원)' },
-  { id: 'en-US-EmmaMultilingualNeural', name: '엠마', gender: '여성', desc: '밝고 경쾌한 대화형 여성 · 멀티링구얼(한국어 지원)' },
-  { id: 'en-US-AndrewMultilingualNeural', name: '앤드루', gender: '남성', desc: '따뜻하고 자신감 있는 남성 · 멀티링구얼(한국어 지원)' },
-  { id: 'en-US-BrianMultilingualNeural', name: '브라이언', gender: '남성', desc: '편안한 캐주얼 남성 · 멀티링구얼(한국어 지원)' },
-  { id: 'en-AU-WilliamMultilingualNeural', name: '윌리엄', gender: '남성', desc: '친근하고 부드러운 남성 · 멀티링구얼(한국어 지원)' },
+  { id: 'gemini-ko-kr-commercial-12', provider: 'gemini', group: 'gemini', name: '하은', gender: '여성', desc: '발랄한 쇼츠 크리에이터 · 밝고 경쾌한 20대 여성 톤', badge: '추천' },
+  { id: 'gemini-ko-kr-podcaster-1', provider: 'gemini', group: 'gemini', name: '지민', gender: '여성', desc: '또렷한 아나운서형 여성 · 정보 전달에 신뢰감 있어요' },
+  { id: 'gemini-ko-kr-storyteller-4', provider: 'gemini', group: 'gemini', name: '서윤', gender: '여성', desc: '따뜻한 스토리텔링 여성 · 차분하고 감성적인 톤' },
+  { id: 'gemini-ko-kr-training-3', provider: 'gemini', group: 'gemini', name: '유나', gender: '여성', desc: '에너지 넘치는 친근한 여성 · 활기찬 설명 톤' },
+  { id: 'gemini-ko-kr-storyteller-8', provider: 'gemini', group: 'gemini', name: '민준', gender: '남성', desc: '밝고 경쾌한 30대 남성 · 친근한 쇼츠 톤' },
+  { id: 'gemini-ko-kr-podcaster-8', provider: 'gemini', group: 'gemini', name: '도윤', gender: '남성', desc: '신뢰감 있는 정보형 남성 · 또렷하고 편안한 톤' },
+  { id: 'gemini-ko-kr-commercial-10', provider: 'gemini', group: 'gemini', name: '재민', gender: '남성', desc: '따뜻한 20대 남성 · 부드럽고 편안한 톤' },
+  { id: 'gemini-ko-kr-training-4', provider: 'gemini', group: 'gemini', name: '성훈', gender: '남성', desc: '중저음 신뢰형 남성 · 차분한 설명 톤' },
+  { id: 'ko-KR-SunHiNeural', provider: 'msedge-tts', group: 'edge', name: '선희', gender: '여성', desc: '밝고 또렷한 여성 · 시선을 끄는 훅에 잘 어울려요', badge: '추천' },
+  { id: 'ko-KR-InJoonNeural', provider: 'msedge-tts', group: 'edge', name: '인준', gender: '남성', desc: '신뢰감 있는 뉴스 남성 · 현장·설명형 콘텐츠에 좋아요' },
+  { id: 'ko-KR-HyunsuMultilingualNeural', provider: 'msedge-tts', group: 'edge', name: '현수', gender: '남성', desc: '차분한 설명형 남성 · 정보 전달에 안정적이에요' },
 ];
 
 export default function App() {
@@ -28,7 +31,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem(LS_KEY) || '');
   const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem(LS_MODEL) || '');
-  const [voice, setVoice] = useState(() => localStorage.getItem(LS_VOICE) || 'ko-KR-SunHiNeural');
+  const [voice, setVoice] = useState(() => localStorage.getItem(LS_VOICE) || '');
   const [targetDuration, setTargetDurationState] = useState(() => {
     const saved = Number(localStorage.getItem(LS_TARGET));
     return Number.isFinite(saved) && saved >= 30 && saved <= 60 ? Math.round(saved) : 45;
@@ -80,7 +83,12 @@ export default function App() {
     api('/api/config')
       .then((cfg) => {
         setConfig(cfg);
-        if (cfg.defaultVoice && !localStorage.getItem(LS_VOICE)) setVoice(cfg.defaultVoice);
+        const list = cfg.voices?.length ? cfg.voices : FALLBACK_VOICES;
+        const stored = localStorage.getItem(LS_VOICE);
+        // 저장된 성우가 목록에 없으면(예: 제거된 멀티링구얼 성우) 서버 기본 성우로 바꾼다
+        const next = stored && list.some((v) => v.id === stored) ? stored : cfg.defaultVoice || list[0]?.id || 'ko-KR-SunHiNeural';
+        setVoice(next);
+        if (stored !== next) localStorage.setItem(LS_VOICE, next);
       })
       .catch((err) => showToast(`설정을 불러오지 못했습니다: ${err.message}`, 'error'));
     const params = new URLSearchParams(window.location.search);
@@ -136,6 +144,7 @@ export default function App() {
           const res = await api('/api/tts/preview', { method: 'POST', body: { voice: v.id } });
           audioUrl = res.audioUrl;
           previewCacheRef.current.set(v.id, audioUrl);
+          if (res.warning) showToast(res.warning, 'info');
         }
         const audio = new Audio(audioUrl);
         previewAudioRef.current = audio;
@@ -164,7 +173,7 @@ export default function App() {
         setPreviewLoadingId(null);
       }
     },
-    [previewVoiceId, showToast, stopPreview],
+    [previewVoiceId, showToast, stopPreview, voices],
   );
 
   useEffect(
@@ -374,7 +383,15 @@ export default function App() {
           return { ...sc, audioId: res.audioId, audioUrl: res.audioUrl, audioDuration: res.durationSec, durationSec: synced };
         }),
       );
-      if (!silent) showToast(`🎙 성우 음성 완성 (${res.durationSec}초)${res.provider === 'google-tts' ? ' · Google TTS 대체' : ''}`, 'success');
+      const engine =
+        res.provider === 'gemini'
+          ? `✨ Gemini${res.model ? ` ${res.model.replace(/^gemini-/, '')}` : ''}`
+          : res.provider === 'google-tts'
+            ? 'Google TTS 대체'
+            : res.fallback
+              ? '기본 무료 성우 대체'
+              : '';
+      if (!silent) showToast(`🎙 성우 음성 완성 (${res.durationSec}초)${engine ? ` · ${engine}` : ''}`, res.warning ? 'info' : 'success');
       return true;
     } catch (err) {
       if (!silent) showToast(err.message, 'error');
