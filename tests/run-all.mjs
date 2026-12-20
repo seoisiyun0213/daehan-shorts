@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { buildSceneAss, resolveLayout, resolveAspectMode, TEMPLATES, PLATFORMS } from '../server/lib/style.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -37,13 +38,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function startMockGemini() {
   const baseScenes = [
-    { title: '훅', narration: '빌라 엘리베이터가 검사에서 지적받았다면 주목하세요.', subtitle: '검사 지적 받은\n빌라 엘리베이터', imageIndex: 0, motion: 'zoom-in', durationSec: 4 },
-    { title: '상황', narration: '노후 비상통화장치는 비상벨을 눌러도 연결되지 않는 경우가 많습니다.', subtitle: '눌러도 연결 안 되는\n비상통화장치', imageIndex: 1, motion: 'zoom-out', durationSec: 5 },
-    { title: '해결', narration: 'KC 인증 국산 신품으로 교체하고 배선을 깔끔하게 정리했습니다.', subtitle: 'KC 인증 신품 교체\n배선 정리까지', imageIndex: 2, motion: 'pan', durationSec: 5 },
-    { title: '결과', narration: '실제 통화와 비상벨 연동 테스트까지 마쳐 안전하게 작동합니다.', subtitle: '통화·비상벨 테스트\n완료', imageIndex: 3, motion: 'zoom-in', durationSec: 4 },
-    { title: 'CTA', narration: '자세한 현장 사진과 상담은 대한승강기 블로그에서 확인하세요.', subtitle: '자세한 내용은\n블로그에서 확인', imageIndex: 4, motion: 'zoom-out', durationSec: 4 },
+    { title: '훅', narration: '빌라 엘리베이터가 검사에서 지적받았다면 주목하세요.', subtitle: '검사 지적 받은\n빌라 엘리베이터', highlightWords: ['빌라 엘리베이터', '검사 지적'], auxSubtitle: '💡 핵심 포인트!', imageIndex: 0, motion: 'zoom-in', durationSec: 4 },
+    { title: '상황', narration: '노후 비상통화장치는 비상벨을 눌러도 연결되지 않는 경우가 많습니다.', subtitle: '눌러도 연결 안 되는\n비상통화장치', highlightWords: ['비상통화장치'], auxSubtitle: '⚠️ 이거 놓치면 손해', imageIndex: 1, motion: 'zoom-out', durationSec: 5 },
+    { title: '해결', narration: 'KC 인증 국산 신품으로 교체하고 배선을 깔끔하게 정리했습니다.', subtitle: 'KC 인증 신품 교체\n배선 정리까지', highlightWords: ['KC 인증 신품'], auxSubtitle: '🔥 실제 해결 사례', imageIndex: 2, motion: 'pan', durationSec: 5 },
+    { title: '결과', narration: '실제 통화와 비상벨 연동 테스트까지 마쳐 안전하게 작동합니다.', subtitle: '통화·비상벨 테스트\n완료', highlightWords: ['비상벨 테스트'], auxSubtitle: '📌 꼭 체크하세요', imageIndex: 3, motion: 'zoom-in', durationSec: 4 },
+    { title: 'CTA', narration: '자세한 현장 사진과 상담은 대한승강기 블로그에서 확인하세요.', subtitle: '자세한 내용은\n블로그에서 확인', highlightWords: ['블로그'], auxSubtitle: '✅ 이렇게 해결!', imageIndex: 4, motion: 'zoom-out', durationSec: 4 },
   ];
   const metadata = {
+    recommendedBgm: { bgmId: 'calm', bgmVolume: 0.11, reason: '모의 추천: 잔잔한 꿀팁 톤' },
     youtube: {
       title: '강서구 빌라 엘리베이터 비상통화장치 교체 후기 #Shorts',
       description: '검사 지적을 해결한 비상통화장치 교체 현장입니다.\n\n대한승강기 상담 환영합니다.',
@@ -298,6 +300,47 @@ async function main() {
       assert.deepEqual(data.targetDurations, [30, 45, 60]);
     });
 
+    section('0-2. v1.3.0 연출 설정');
+    await test('GET /api/config → 템플릿 4종·플랫폼 3종 세이프존·자동 비율·아웃트로 문구·레이아웃', async () => {
+      const { res, data } = await jfetch(`${base}/api/config`);
+      assert.equal(res.status, 200);
+      assert.equal(data.version, '1.3.0');
+      assert.equal(data.templates.length, 4);
+      assert.deepEqual(
+        data.templates.map((t) => t.id).sort(),
+        ['clean-card', 'modern-shorts', 'news-info', 'variety-pop'].sort(),
+      );
+      assert.ok(data.templates.every((t) => t.name && t.desc && /^#[0-9A-F]{6}$/i.test(t.highlightColor)));
+      assert.equal(new Set(data.templates.map((t) => t.highlightColor)).size, 4, '템플릿별 포인트 컬러 구분');
+      assert.equal(data.platforms.length, 3);
+      assert.deepEqual(data.platforms.map((p) => p.id).sort(), ['instagram', 'naver', 'youtube'].sort());
+      const yt = data.platforms.find((p) => p.id === 'youtube');
+      const ig = data.platforms.find((p) => p.id === 'instagram');
+      const nv = data.platforms.find((p) => p.id === 'naver');
+      assert.equal(yt.recommendedSec, 60);
+      assert.equal(ig.recommendedSec, 45);
+      assert.equal(nv.recommendedSec, 60);
+      assert.ok(ig.safe.bottom > yt.safe.bottom, '인스타 하단 세이프존이 유튜브보다 큼');
+      assert.ok(ig.safe.right > yt.safe.right, '인스타 우측 세이프존(좋아요·댓글)이 더 큼');
+      assert.equal(data.outroPhrase, '자세한 정보는 고정댓글이나 블로그에서 확인해 보세요!');
+      assert.deepEqual(data.aspectModes.map((m) => m.id), ['auto', 'blur-fit', 'cover-zoom']);
+      assert.equal(Object.keys(data.layouts).length, 4);
+      for (const t of data.templates) {
+        for (const p of data.platforms) {
+          const l = data.layouts[t.id][p.id];
+          assert.ok(l.subtitle.marginV >= l.safe.bottom, `${t.id}/${p.id} subtitle marginV(${l.subtitle.marginV}) >= safe.bottom(${l.safe.bottom})`);
+          assert.ok(l.bannerTop > l.safe.top, `${t.id}/${p.id} bannerTop below top safe zone`);
+          assert.ok(l.aux.top > l.bannerTop, `${t.id}/${p.id} aux below banner`);
+        }
+      }
+      const ytM = data.layouts['modern-shorts'].youtube.subtitle.marginV;
+      const igM = data.layouts['modern-shorts'].instagram.subtitle.marginV;
+      const nvM = data.layouts['modern-shorts'].naver.subtitle.marginV;
+      assert.ok(igM > ytM && igM > nvM, `플랫폼별 자막 Y좌표 자동 조정: ig${igM} yt${ytM} nv${nvM}`);
+      for (const t of TEMPLATES) assert.ok(data.templates.some((x) => x.id === t.id));
+      for (const p of PLATFORMS) assert.ok(data.platforms.some((x) => x.id === p.id));
+    });
+
     section('1. 네이버 블로그 스크래핑');
     let scraped = null;
     await test('실제 네이버 블로그(m.blog.naver.com/elevator119_) → 최신 글 제목·본문·사진 추출', async () => {
@@ -499,6 +542,124 @@ async function main() {
       assert.match(prompt, /~합니다/);
       assert.match(prompt, /subtitle/);
       assert.match(prompt, /65~90자/);
+    });
+
+    section('2-3. v1.3.0 대본·자막 연출: 강조 단어·보조자막·아웃트로·자동 BGM·Gemini 프롬프트');
+    await test('로컬 대본: 씬별 highlightWords(1~3, 자막 내 존재) · 예능 보조자막 · fitMode auto', async () => {
+      for (const script of [localScript, script30, script60]) {
+        assert.ok(script, 'script 필요');
+        for (const sc of script.scenes) {
+          assert.ok(Array.isArray(sc.highlightWords) && sc.highlightWords.length >= 1 && sc.highlightWords.length <= 3, `highlightWords ${JSON.stringify(sc.highlightWords)}`);
+          for (const w of sc.highlightWords) assert.ok(sc.subtitle.includes(w), `강조 단어 "${w}" 가 자막(${JSON.stringify(sc.subtitle)})에 없음`);
+          assert.ok(sc.auxSubtitle && /[\p{Extended_Pictographic}]/u.test(sc.auxSubtitle), `auxSubtitle ${sc.auxSubtitle}`);
+          assert.equal(sc.auxEnabled, true);
+          assert.equal(sc.fitMode, 'auto');
+        }
+      }
+    });
+    await test('쇼츠 카피 자막: 2줄 균형 · 문장 잘라내기 아님 · 1초에 꽂히는 짧은 카피', async () => {
+      assert.ok(localScript, 'localScript 필요');
+      for (const sc of localScript.scenes) {
+        const lines = sc.subtitle.split('\n');
+        assert.ok(lines.length === 1 || lines.length === 2, `lines ${lines.length}`);
+        for (const line of lines) {
+          assert.ok([...line].length <= 14, `줄 길이 ${[...line].length}: ${line}`);
+          assert.ok(!/[.。]$/.test(line) || /[!?]$/.test(line), `카피에 마침표: ${line}`);
+        }
+        assert.ok(sc.subtitle.includes('!') || sc.subtitle.includes('?') || sc.subtitle.includes(','), `카피 리듬: ${sc.subtitle}`);
+        assert.notEqual(sc.subtitle.replace(/\s/g, ''), sc.narration.replace(/\s/g, ''));
+      }
+      assert.ok(localScript.scenes[0].subtitle.includes('1순위') && localScript.scenes[0].subtitle.includes('비상통화장치'), `훅 카피: ${localScript.scenes[0].subtitle}`);
+    });
+    await test('아웃트로 고정 문구: 마지막 씬 대본·자막에 기본 포함, includeOutro:false 면 제외', async () => {
+      assert.ok(localScript && script60, 'script 필요');
+      const phrase = '자세한 정보는 고정댓글이나 블로그에서 확인해 보세요!';
+      for (const script of [localScript, script30, script60]) {
+        const last = script.scenes[script.scenes.length - 1];
+        assert.ok(last.narration.includes(phrase), `아웃트로 대사: ${last.narration}`);
+        assert.ok(/고정댓글/.test(last.subtitle) && /블로그/.test(last.subtitle), `아웃트로 자막: ${last.subtitle}`);
+        assert.ok(script.outro.included === true && script.outro.phrase === phrase);
+      }
+      const { res, data } = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, targetDurationSec: 45, includeOutro: false },
+      });
+      assert.equal(res.status, 200);
+      const last = data.scenes[data.scenes.length - 1];
+      assert.ok(!last.narration.includes(phrase), `아웃트로 제외 대사: ${last.narration}`);
+      assert.ok(!/고정댓글이나/.test(last.subtitle), `아웃트로 제외 자막: ${last.subtitle}`);
+      assert.equal(data.outro.included, false);
+      // 커스텀 문구
+      const custom = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, targetDurationSec: 45, outroText: '자세한 내용은 고정댓글과 블로그에서 확인하세요!' },
+      });
+      assert.ok(custom.data.scenes[custom.data.scenes.length - 1].narration.includes('고정댓글과 블로그에서 확인하세요!'));
+    });
+    await test('자동 BGM 매칭: 긴급·수리정보(bright) / 일상·꿀팁(calm) / 신뢰·홍보(cinematic)', async () => {
+      assert.ok(localScript, 'localScript 필요');
+      assert.equal(localScript.recommendedBgm.bgmId, 'bright');
+      assert.equal(localScript.recommendedBgm.tone, 'urgent');
+      assert.ok(localScript.recommendedBgm.bgmVolume >= 0.06 && localScript.recommendedBgm.bgmVolume <= 0.2);
+      assert.ok(localScript.recommendedBgm.reason.length > 4);
+      const tip = await jfetch(`${base}/api/generate-script`, {
+        body: { text: '엘리베이터를 오래 쓰는 평소 생활 꿀팁! 작은 습관만 바꾸면 쉽게 간단하게 관리할 수 있어요. 알아두면 좋은 방법을 알려드릴게요. 체크해 보세요.', title: '평소에 알면 좋은 엘리베이터 생활 꿀팁 방법' },
+      });
+      assert.equal(tip.res.status, 200, JSON.stringify(tip.data));
+      assert.equal(tip.data.recommendedBgm.bgmId, 'calm');
+      const trust = await jfetch(`${base}/api/generate-script`, {
+        body: { text: '대한승강기는 전문 기술력과 정직한 시공으로 고객의 신뢰를 지켜 왔습니다. 상담과 견적 문의, 시공 실적과 후기에 늘 감사드리며 책임과 약속을 다합니다.', title: '대한승강기 전문 상담·시공 후기' },
+      });
+      assert.equal(trust.res.status, 200, JSON.stringify(trust.data));
+      assert.equal(trust.data.recommendedBgm.bgmId, 'cinematic');
+    });
+    let geminiV13 = null;
+    await test('Gemini 프롬프트 v1.3: 자연스러운 구어 대본·1초 쇼츠 카피·highlightWords·auxSubtitle·아웃트로·BGM·템플릿/플랫폼 지침', async () => {
+      const before = mock.requests.length;
+      const { res, data } = await jfetch(`${base}/api/generate-script`, {
+        body: {
+          text: scraped.text,
+          title: scraped.title,
+          images: scraped.images.slice(0, 6).map((i) => i.url),
+          url: scraped.url,
+          geminiApiKey: 'test-mock-key',
+          targetDurationSec: 45,
+          templateId: 'variety-pop',
+          targetPlatform: 'instagram',
+        },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.provider, 'gemini');
+      assert.equal(data.templateId, 'variety-pop');
+      assert.equal(data.targetPlatform, 'instagram');
+      assert.equal(data.platformInfo.recommendedSec, 45);
+      const prompt = mock.requests.slice(before).map((r) => r.prompt).pop() || '';
+      assert.match(prompt, /예능\/리액션형/);
+      assert.match(prompt, /인스타 릴스/);
+      assert.match(prompt, /~45초 권장/);
+      assert.match(prompt, /소리 끄고 봐도 1초 만에 꽂히는 쇼츠 카피/);
+      assert.match(prompt, /점검 1순위, 비상통화장치!/);
+      assert.match(prompt, /highlightWords/);
+      assert.match(prompt, /auxSubtitle/);
+      assert.match(prompt, /예능 보조자막/);
+      assert.match(prompt, /자세한 정보는 고정댓글이나 블로그에서 확인해 보세요!/);
+      assert.match(prompt, /recommendedBgm/);
+      assert.match(prompt, /포인트가 있어요/);
+      assert.match(prompt, /구어체/);
+      geminiV13 = data;
+    });
+    await test('Gemini 응답 정규화: AI 강조단어·보조자막 유지 · 아웃트로 강제 반영 · AI 추천 BGM 채택', async () => {
+      assert.ok(geminiV13, 'geminiV13 필요');
+      const s0 = geminiV13.scenes[0];
+      assert.deepEqual(s0.highlightWords, ['빌라 엘리베이터', '검사 지적']);
+      assert.equal(s0.auxSubtitle, '💡 핵심 포인트!');
+      assert.equal(s0.auxEnabled, true);
+      assert.ok(geminiV13.scenes.every((sc) => sc.highlightWords.length >= 1));
+      assert.equal(geminiV13.recommendedBgm.bgmId, 'calm');
+      assert.equal(geminiV13.recommendedBgm.bgmVolume, 0.11);
+      assert.equal(geminiV13.recommendedBgm.reason, '모의 추천: 잔잔한 꿀팁 톤');
+      const last = geminiV13.scenes[geminiV13.scenes.length - 1];
+      assert.ok(last.narration.includes('자세한 정보는 고정댓글이나 블로그에서 확인해 보세요!'), `아웃트로 대사 강제 반영: ${last.narration}`);
+      assert.ok(/고정댓글/.test(last.subtitle) && /블로그/.test(last.subtitle), `아웃트로 자막 강제 반영: ${last.subtitle}`);
+      assert.ok(last.subtitle.split('\n').every((l) => [...l].length <= 14));
     });
 
     section('3. 한국어 AI 성우 TTS');
@@ -767,6 +928,53 @@ async function main() {
       mockTts.server.close();
     }
 
+    section('3-4. MP3/WAV 성우·오디오 직접 업로드 (POST /api/upload-audio)');
+    let uploadedWav = null;
+    let uploadedMp3 = null;
+    await test('WAV 업로드 → 씬 길이 자동 측정(1.6초) + /api/audio/:id 스트림', async () => {
+      const wav = makeToneAudio(1.6, 330).wav;
+      const { res, data } = await jfetch(`${base}/api/upload-audio`, {
+        body: { dataUrl: `data:audio/wav;base64,${wav.toString('base64')}`, name: 'speechma-voice.wav' },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.ok(data.ok && data.audioId && data.audioUrl === `/api/audio/${data.audioId}`);
+      assert.ok(Math.abs(data.durationSec - 1.6) < 0.15, `durationSec ${data.durationSec}`);
+      assert.equal(data.mime, 'audio/wav');
+      assert.equal(data.name, 'speechma-voice.wav');
+      const r2 = await fetch(`${base}${data.audioUrl}`);
+      assert.equal(r2.status, 200);
+      assert.match(r2.headers.get('content-type') || '', /audio\/(wav|wave|x-wav)/);
+      const buf = Buffer.from(await r2.arrayBuffer());
+      assert.ok(buf.length > 10000, `bytes ${buf.length}`);
+      uploadedWav = data;
+    });
+    await test('MP3 업로드(tts-sample.mp3) → 실제 길이 측정 + audio/mpeg 스트림', async () => {
+      const mp3Path = path.join(OUT_DIR, 'tts-sample.mp3');
+      assert.ok(fs.existsSync(mp3Path), 'tts-sample.mp3 필요');
+      const mp3 = fs.readFileSync(mp3Path);
+      const probe = ffprobeJson(mp3Path);
+      const realDur = Number(probe.format.duration);
+      const { res, data } = await jfetch(`${base}/api/upload-audio`, {
+        body: { dataUrl: `data:audio/mpeg;base64,${mp3.toString('base64')}`, name: 'speechma.mp3' },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.mime, 'audio/mpeg');
+      assert.ok(Math.abs(data.durationSec - realDur) < 0.3, `api=${data.durationSec} ffprobe=${realDur}`);
+      const r2 = await fetch(`${base}${data.audioUrl}`);
+      assert.equal(r2.status, 200);
+      assert.match(r2.headers.get('content-type') || '', /audio\/mpeg/);
+      uploadedMp3 = data;
+    });
+    await test('오디오가 아닌 데이터 415 · 빈 데이터 400 · 잘못된 dataUrl 400', async () => {
+      const bad = await jfetch(`${base}/api/upload-audio`, { body: { base64: Buffer.from('not an audio file').toString('base64') } });
+      assert.equal(bad.res.status, 415);
+      assert.match(bad.data.error, /MP3|WAV/);
+      const empty = await jfetch(`${base}/api/upload-audio`, { body: {} });
+      assert.equal(empty.res.status, 400);
+      const badUrl = await jfetch(`${base}/api/upload-audio`, { body: { dataUrl: 'not-a-data-url' } });
+      assert.equal(badUrl.res.status, 400);
+    });
+
     section('4. 9:16 MP4 렌더링 (720×1280 · 성우 · 자막 · 모션 · BGM)');
     let renderJobId = null;
     let renderResult = null;
@@ -855,6 +1063,152 @@ async function main() {
       assert.equal(nf.res.status, 404);
       const nd = await fetch(`${base}/api/render-video/does-not-exist/download`);
       assert.equal(nd.status, 404);
+    });
+
+    section('4-2. v1.3.0 슈퍼쇼츠 연출: 템플릿·강조·보조자막·자동 비율(blur-fit)·세이프존·clean-card');
+    await test('resolveAspectMode(auto): 가로·정사각·3:4 → blur-fit, 9:16 근사만 cover-zoom', async () => {
+      assert.equal(resolveAspectMode('auto', 1280, 720), 'blur-fit');
+      assert.equal(resolveAspectMode('auto', 800, 800), 'blur-fit');
+      assert.equal(resolveAspectMode('auto', 720, 960), 'blur-fit', '3:4 세로도 잘리지 않게 blur-fit');
+      assert.equal(resolveAspectMode('auto', 720, 1280), 'cover-zoom');
+      assert.equal(resolveAspectMode('auto', 1080, 1920), 'cover-zoom');
+      assert.equal(resolveAspectMode('cover-zoom', 1280, 720), 'cover-zoom');
+      assert.equal(resolveAspectMode('blur-fit', 720, 1280), 'blur-fit');
+    });
+    await test('buildSceneAss: 4개 템플릿 강조 색상·보조자막·배너·세이프존 좌표 반영 + 보조자막 OFF/특수문자 안전', async () => {
+      const hexToBgr = (hex) => {
+        const h = hex.replace('#', '');
+        const r = h.slice(0, 2);
+        const gg = h.slice(2, 4);
+        const b = h.slice(4, 6);
+        return `&H${b}${gg}${r}&`.toUpperCase();
+      };
+      const tpls = [
+        ['modern-shorts', '#FFD54A'],
+        ['news-info', '#34E6C0'],
+        ['variety-pop', '#FF4D8D'],
+        ['clean-card', '#3DE8C5'],
+      ];
+      for (const [tid, color] of tpls) {
+        const ass = buildSceneAss({
+          subtitle: '점검 1순위,\n비상통화장치!',
+          auxSubtitle: '💡 핵심 포인트!',
+          auxEnabled: true,
+          highlightWords: ['1순위', '비상통화장치'],
+          durationSec: 4,
+          templateId: tid,
+          platformId: 'instagram',
+          bannerText: '강서구 빌라 비상통화장치 교체',
+          sceneIndex: 0,
+          sceneCount: 5,
+        });
+        assert.ok(ass.includes('PlayResX: 720') && ass.includes('PlayResY: 1280'), tid);
+        assert.ok(ass.includes(hexToBgr(color)), `${tid} 강조 색상 ${hexToBgr(color)}`);
+        assert.ok(ass.includes('핵심 포인트!'), `${tid} 보조자막`);
+        const plainAss = ass.replace(/\{[^}]*\}/g, '');
+        assert.ok(plainAss.includes('점검 1순위,') && plainAss.includes('비상통화장치!'), `${tid} 자막: ${plainAss.includes('비상통화장치')}`);
+        assert.ok(ass.includes('Noto Sans KR'), `${tid} 한글 폰트`);
+        const layout = resolveLayout(tid, 'instagram');
+        assert.ok(ass.includes(`,${layout.marginL},${layout.marginR},${layout.subtitle.marginV},1`), `${tid} ASS 자막 좌표 = 레이아웃`);
+      }
+      // 템플릿 고유 요소
+      assert.ok(buildSceneAss({ subtitle: '테스트', templateId: 'modern-shorts', platformId: 'youtube', bannerText: '훅 배너' }).includes('DAEHAN SHORTS'));
+      assert.ok(buildSceneAss({ subtitle: '테스트', templateId: 'news-info', platformId: 'youtube', bannerText: '속보 제목' }).includes('속보'));
+      assert.ok(buildSceneAss({ subtitle: '테스트', templateId: 'variety-pop', platformId: 'youtube' }).includes('오늘의 꿀팁'));
+      assert.ok(buildSceneAss({ subtitle: '테스트', templateId: 'clean-card', platformId: 'youtube' }).includes('DAEHAN SHORTS'));
+      // 세이프존: 인스타가 유튜브보다 자막이 위(큰 MarginV)
+      const ig = resolveLayout('modern-shorts', 'instagram');
+      const yt = resolveLayout('modern-shorts', 'youtube');
+      assert.ok(ig.subtitle.marginV > yt.subtitle.marginV);
+      // 보조자막 OFF
+      const off = buildSceneAss({ subtitle: '테스트', auxSubtitle: '💡 핵심 포인트!', auxEnabled: false, durationSec: 3, templateId: 'modern-shorts', platformId: 'youtube' });
+      assert.ok(!off.includes('핵심 포인트!'), 'auxEnabled:false 면 보조자막 미렌더링');
+      // 특수문자·중괄호 안전 처리 (ASS 태그 주입 차단)
+      const tricky = buildSceneAss({ subtitle: '{위험} 자막', auxSubtitle: '⚠️ {이거} 놓치면 <손해>', durationSec: 3, templateId: 'variety-pop', platformId: 'naver' });
+      assert.ok(!tricky.includes('{이거}'), '중괄호 이스케이프');
+      assert.ok(tricky.includes('(이거)'), '안전한 괄호 치환');
+    });
+    await test('가로·3:4·세로 사진 혼합 + 템플릿·보조자막·강조·업로드 오디오 MP4 렌더링 (자동 blur-fit)', async () => {
+      const land = path.join(OUT_DIR, 'v13-landscape.png');
+      const port = path.join(OUT_DIR, 'v13-portrait.png');
+      const p34 = path.join(OUT_DIR, 'v13-portrait34.png');
+      execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'gradients=s=1280x720:c0=0x3b5bdb:c1=0xf08c00:x0=0:y0=0:x1=1280:y1=720', '-frames:v', '1', land]);
+      execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'gradients=s=720x1280:c0=0x2b8a3e:c1=0x74c0fc:x0=0:y0=0:x1=720:y1=1280', '-frames:v', '1', port]);
+      execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'gradients=s=720x960:c0=0x8a2be2:c1=0x20c997:x0=0:y0=0:x1=720:y1=960', '-frames:v', '1', p34]);
+      const upload = async (file, name) => {
+        const b64 = fs.readFileSync(file).toString('base64');
+        const { res, data } = await jfetch(`${base}/api/upload-image`, { body: { base64: b64, mime: 'image/png', name } });
+        assert.equal(res.status, 200, JSON.stringify(data));
+        return data.url;
+      };
+      const landUrl = await upload(land, 'landscape.png');
+      const portUrl = await upload(port, 'portrait.png');
+      const p34Url = await upload(p34, 'portrait34.png');
+      assert.ok(uploadedWav, '업로드 WAV 오디오 필요');
+      const payload = {
+        templateId: 'modern-shorts',
+        targetPlatform: 'instagram',
+        aspectMode: 'auto',
+        bannerText: '강서구 빌라 비상통화장치 교체',
+        bgm: 'none',
+        scenes: [
+          { title: '가로 사진', subtitle: '점검 1순위,\n비상통화장치!', highlightWords: ['1순위', '비상통화장치'], auxSubtitle: '💡 핵심 포인트!', auxEnabled: true, imageUrl: landUrl, motion: 'zoom-in', durationSec: 2.4, audioId: uploadedWav.audioId },
+          { title: '세로 사진', subtitle: 'KC인증 신품으로\n통화 테스트까지!', highlightWords: ['KC인증 신품', '통화 테스트'], auxSubtitle: '⚠️ 이거 놓치면 손해', auxEnabled: true, imageUrl: portUrl, motion: 'pan', durationSec: 2 },
+          { title: '3:4 사진', subtitle: '자세한 정보는 고정댓글이나\n블로그에서 확인해 보세요!', highlightWords: ['고정댓글', '블로그'], auxSubtitle: '📌 꼭 체크하세요', auxEnabled: true, fitMode: 'auto', imageUrl: p34Url, motion: 'zoom-out', durationSec: 2 },
+        ],
+      };
+      const { res, data } = await jfetch(`${base}/api/render-video?wait=1`, { body: payload });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.status, 'done', `job failed: ${data.error || data.step}`);
+      assert.equal(data.templateId, 'modern-shorts');
+      assert.equal(data.targetPlatform, 'instagram');
+      assert.equal(data.aspectMode, 'auto');
+      assert.deepEqual(data.aspects.map((a) => a.mode), ['blur-fit', 'cover-zoom', 'blur-fit'], `aspects ${JSON.stringify(data.aspects)}`);
+      const r = await fetch(`${base}${data.downloadUrl}`);
+      assert.equal(r.status, 200);
+      const buf = Buffer.from(await r.arrayBuffer());
+      const mp4 = path.join(OUT_DIR, 'v13-blurfit.mp4');
+      fs.writeFileSync(mp4, buf);
+      const probe = ffprobeJson(mp4);
+      const v = probe.streams.find((st) => st.codec_type === 'video');
+      const a = probe.streams.find((st) => st.codec_type === 'audio');
+      assert.equal(v.codec_name, 'h264');
+      assert.equal(Number(v.width), 720);
+      assert.equal(Number(v.height), 1280);
+      assert.equal(a.codec_name, 'aac');
+      assert.ok(Math.abs(Number(probe.format.duration) - data.durationSec) < 0.8, `dur api=${data.durationSec} probe=${probe.format.duration}`);
+      console.log(`     → v13 job: ${data.durationSec}s, ${(buf.length / 1024 / 1024).toFixed(2)}MB, aspects=${JSON.stringify(data.aspects.map((x) => x.mode))}`);
+      const frame = path.join(OUT_DIR, 'v13-blurfit-frame1.jpg');
+      execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', mp4, '-frames:v', '1', frame]);
+      assert.ok(fs.statSync(frame).size > 5000);
+    });
+    await test('clean-card 템플릿(여백·둥근 카드) + 세로 사진 MP4 렌더링', async () => {
+      const portUrl = (await jfetch(`${base}/api/upload-image`, { body: { base64: fs.readFileSync(path.join(OUT_DIR, 'v13-portrait.png')).toString('base64'), mime: 'image/png' } })).data.url;
+      const payload = {
+        templateId: 'clean-card',
+        targetPlatform: 'naver',
+        aspectMode: 'auto',
+        bannerText: '깔끔한 카드형 쇼츠',
+        bgm: 'none',
+        scenes: [
+          { title: '카드 1', subtitle: '깔끔한 카드형\n미니멀 자막!', highlightWords: ['카드형'], auxSubtitle: '💡 핵심 포인트!', auxEnabled: true, imageUrl: portUrl, motion: 'zoom-in', durationSec: 2 },
+          { title: '카드 2', subtitle: '자세한 정보는 고정댓글이나\n블로그에서 확인해 보세요!', highlightWords: ['고정댓글', '블로그'], auxSubtitle: '📌 꼭 체크하세요', auxEnabled: true, imageUrl: portUrl, motion: 'zoom-out', durationSec: 2 },
+        ],
+      };
+      const { res, data } = await jfetch(`${base}/api/render-video?wait=1`, { body: payload });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.status, 'done', `job failed: ${data.error || data.step}`);
+      assert.equal(data.templateId, 'clean-card');
+      const r = await fetch(`${base}${data.downloadUrl}`);
+      const buf = Buffer.from(await r.arrayBuffer());
+      const mp4 = path.join(OUT_DIR, 'v13-clean-card.mp4');
+      fs.writeFileSync(mp4, buf);
+      const probe = ffprobeJson(mp4);
+      const v = probe.streams.find((st) => st.codec_type === 'video');
+      assert.equal(Number(v.width), 720);
+      assert.equal(Number(v.height), 1280);
+      execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-ss', '1', '-i', mp4, '-frames:v', '1', path.join(OUT_DIR, 'v13-clean-card-frame.jpg')]);
+      console.log(`     → clean-card job: ${data.durationSec}s, ${(buf.length / 1024 / 1024).toFixed(2)}MB`);
     });
 
     section('5. 유튜브·인스타·네이버 연동');

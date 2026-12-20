@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react';
 import { formatBytes, formatSec } from '../api.js';
 
+const TEMPLATE_NAMES = { 'modern-shorts': '모던 쇼츠형', 'news-info': '뉴스/정보형', 'variety-pop': '예능/리액션형', 'clean-card': '깔끔 카드형' };
+const PLATFORM_NAMES = { youtube: '유튜브 쇼츠', instagram: '인스타 릴스', naver: '네이버 클립' };
+const ASPECT_NAMES = { auto: '자동 비율', 'blur-fit': '블러 맞춤', 'cover-zoom': '꽉 채움' };
+const BGM_NAMES = { none: '배경음악 없음', calm: '잔잔한 감성', bright: '밝고 경쾌한', cinematic: '시네마틱' };
+
 export default function RenderPanel({
   scenes,
   totalDuration,
@@ -13,6 +18,10 @@ export default function RenderPanel({
   renderJob,
   renderError,
   onRender,
+  recommendedBgm,
+  templateId,
+  targetPlatform,
+  aspectMode,
 }) {
   const previewRef = useRef(null);
   const [bgmPreviewing, setBgmPreviewing] = useState(false);
@@ -59,6 +68,17 @@ export default function RenderPanel({
         </div>
       </div>
 
+      {(templateId || targetPlatform || aspectMode) && (
+        <div className="render-style-summary">
+          {templateId && <span className="meta-chip">🎨 {TEMPLATE_NAMES[templateId] || templateId}</span>}
+          {targetPlatform && <span className="meta-chip">📱 {PLATFORM_NAMES[targetPlatform] || targetPlatform} 세이프존</span>}
+          {aspectMode && <span className="meta-chip">🖼 {ASPECT_NAMES[aspectMode] || aspectMode}</span>}
+          {Array.isArray(renderJob?.aspects) && renderJob.aspects.some((a) => a.mode === 'blur-fit') && (
+            <span className="meta-chip meta-chip-ok">✨ 블러 배경 피팅 적용</span>
+          )}
+        </div>
+      )}
+
       <div className="render-options">
         <label className="mini-field grow">
           <span>🎵 배경음악 (BGM)</span>
@@ -85,6 +105,16 @@ export default function RenderPanel({
               {bgmPreviewing ? '⏹ 정지' : '🔊 듣기'}
             </button>
           </div>
+          {recommendedBgm && (
+            <span className="ai-bgm-hint" title={recommendedBgm.reason}>
+              ✨ AI 추천: <strong>{BGM_NAMES[recommendedBgm.bgmId] || recommendedBgm.bgmId}</strong> · {recommendedBgm.label} ({Math.round((Number(recommendedBgm.bgmVolume) || 0.12) * 100)}%)
+              {bgm !== recommendedBgm.bgmId && (
+                <button type="button" className="link-btn" onClick={() => setBgm(recommendedBgm.bgmId)}>
+                  적용
+                </button>
+              )}
+            </span>
+          )}
         </label>
         <label className="mini-field mini-field-vol">
           <span>

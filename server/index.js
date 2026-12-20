@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { HttpError, errorBody } from './lib/errors.js';
 import { scrapeNaverBlog, fetchImageBuffer, parseBlogUrl, proxyUrlFor, isAllowedImageUrl } from './lib/scraper.js';
 import { generateScript, TARGET_DURATIONS, TARGET_DURATION_DEFAULT, TARGET_DURATION_MIN, TARGET_DURATION_MAX, DEFAULT_GEMINI_MODELS } from './lib/gemini.js';
-import { synthesizeSpeech, synthesizePreview, publicVoices, defaultVoiceId, PREVIEW_TEXT, resolveAudio, GEMINI_TTS_MODELS } from './lib/tts.js';
+import { synthesizeSpeech, synthesizePreview, publicVoices, defaultVoiceId, PREVIEW_TEXT, resolveAudio, GEMINI_TTS_MODELS, audioDurationFromBuffer } from './lib/tts.js';
+import { TEMPLATES, PLATFORMS, ASPECT_MODES, OUTRO_PHRASE, buildAllLayouts, publicTemplates, publicPlatforms } from './lib/style.js';
 import { createRenderJob, getRenderJob, publicJob, getVideoEntry, BGM_TRACKS, BGM_DIR, ffmpegInfo } from './lib/renderer.js';
 import { saveBuffer, getEntry, storeStats, DATA_DIR } from './lib/store.js';
 import { youtubeStatus, buildAuthUrl, handleOAuthCallback, uploadToYouTube, disconnectYouTube, youtubeConfigured } from './lib/youtube.js';
@@ -62,6 +63,11 @@ app.get('/api/config', (req, res) => {
     geminiModels: DEFAULT_GEMINI_MODELS,
     bgm: BGM_TRACKS.map(({ id, name }) => ({ id, name })),
     render: { width: 720, height: 1280, fps: 30 },
+    templates: publicTemplates(),
+    platforms: publicPlatforms(),
+    aspectModes: ASPECT_MODES,
+    outroPhrase: OUTRO_PHRASE,
+    layouts: buildAllLayouts(),
   });
 });
 
@@ -148,6 +154,48 @@ app.post('/api/upload-image', (req, res, next) => {
   }
 });
 
+// 성우/오디오 MP3·WAV 직접 업로드 (Speechma 등에서 뽑은 파일로 씬 음성 교체 · 길이 자동 측정)
+function sniffAudioMime(buf) {
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WAVE') return 'audio/wav';
+  if (buf.length >= 3 && buf.subarray(0, 3).toString('ascii') === 'ID3') return 'audio/mpeg';
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0 && (buf[1] & 0x06) !== 0) return 'audio/mpeg';
+  return null;
+}
+
+app.post('/api/upload-audio', async (req, res, next) => {
+  try {
+    const { dataUrl, base64, mime, name } = req.body || {};
+    let buf;
+    let declaredMime = mime || null;
+    if (typeof dataUrl === 'string') {
+      const m = dataUrl.match(/^data:([^;,]+)?(;base64)?,(.+)$/s);
+      if (!m) throw new HttpError(400, '오디오 데이터 형식이 올바르지 않습니다.');
+      declaredMime = m[1] || declaredMime;
+      buf = Buffer.from(m[3], 'base64');
+    } else if (typeof base64 === 'string') {
+      buf = Buffer.from(base64, 'base64');
+    } else {
+      throw new HttpError(400, '업로드할 오디오 데이터가 없습니다.');
+    }
+    if (!buf || !buf.length) throw new HttpError(400, '빈 오디오 파일입니다.');
+    if (buf.length > 20 * 1024 * 1024) throw new HttpError(413, '오디오 파일은 20MB 이하로 올려 주세요.');
+    const realMime = sniffAudioMime(buf);
+    if (!realMime) {
+      void declaredMime;
+      throw new HttpError(415, 'MP3·WAV 오디오만 업로드할 수 있습니다.');
+    }
+    const durationSec = await audioDurationFromBuffer(buf, realMime);
+    if (!durationSec) throw new HttpError(422, '오디오 길이를 읽지 못했습니다. 일반 MP3·WAV 파일인지 확인해 주세요.');
+    const entry = saveBuffer('audio', buf, realMime, {
+      ext: realMime === 'audio/wav' ? '.wav' : '.mp3',
+      meta: { durationSec, name: name || null, source: 'upload' },
+    });
+    res.json({ ok: true, audioId: entry.id, audioUrl: `/api/audio/${entry.id}`, durationSec, mime: realMime, size: entry.size, name: name || null });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.get('/api/files/:id', (req, res, next) => {
   try {
     const entry = getEntry(req.params.id);
@@ -163,7 +211,7 @@ app.get('/api/files/:id', (req, res, next) => {
 // ── 2. AI 대본·장면·메타데이터 생성 ─────────────────────────────────────────
 app.post('/api/generate-script', async (req, res, next) => {
   try {
-    const { text, title, images, url, geminiApiKey, model, targetDurationSec } = req.body || {};
+    const { text, title, images, url, geminiApiKey, model, targetDurationSec, templateId, targetPlatform, aspectMode, includeOutro, outroText } = req.body || {};
     const result = await generateScript({
       text,
       title,
@@ -172,6 +220,11 @@ app.post('/api/generate-script', async (req, res, next) => {
       apiKey: geminiApiKey || req.get('x-gemini-key'),
       model,
       targetDurationSec,
+      templateId,
+      targetPlatform,
+      aspectMode,
+      includeOutro,
+      outroText,
     });
     res.json(result);
   } catch (err) {

@@ -11,6 +11,15 @@ import { DIRS, getEntry, newId, saveFromPath } from './store.js';
 import { fetchImageBuffer, isAllowedImageUrl } from './scraper.js';
 import { synthesizeSpeech, resolveAudio, audioDurationFromFile } from './tts.js';
 import { HttpError } from './errors.js';
+import {
+  buildSceneAss,
+  resolveLayout,
+  resolveAspectMode,
+  normalizeTemplateId,
+  normalizePlatform,
+  normalizeAspectMode,
+  normalizeHighlightWords,
+} from './style.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..', '..');
@@ -79,57 +88,9 @@ function escapeFilterPath(p) {
   return String(p).replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'").replace(/,/g, '\\,');
 }
 
-function assTime(sec) {
-  const t = Math.max(0, Number(sec) || 0);
-  const h = Math.floor(t / 3600);
-  const m = Math.floor((t % 3600) / 60);
-  const s = Math.floor(t % 60);
-  const cs = Math.floor((t - Math.floor(t)) * 100);
-  return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-}
-
-function cleanSubtitleLines(subtitle) {
-  const raw = String(subtitle ?? '')
-    .replace(/\r/g, '')
-    .replace(/\\n/g, '\n')
-    .replace(/[{}]/g, (m) => (m === '{' ? '(' : ')'))
-    .replace(/[<>]/g, '')
-    .trim();
-  let lines = raw
-    .split('\n')
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
-  if (lines.length === 0) return [' '];
-  if (lines.length > 2) lines = [lines[0], lines.slice(1).join(' ')];
-  return lines;
-}
-
+// (v1.2 이하 호환) 템플릿·보조자막 없이 자막만 넣는 간단 ASS 빌더
 export function buildAss(subtitle, durationSec) {
-  const lines = cleanSubtitleLines(subtitle);
-  const maxLen = Math.max(...lines.map((l) => [...l].length), 1);
-  let fontSize = 62;
-  if (maxLen > 10) fontSize = 56;
-  if (maxLen > 12) fontSize = 48;
-  if (maxLen > 14) fontSize = 42;
-  if (maxLen > 16) fontSize = 36;
-  const text = lines.join('\\N');
-  const end = assTime(durationSec);
-  return `[Script Info]
-ScriptType: v4.00+
-PlayResX: ${WIDTH}
-PlayResY: ${HEIGHT}
-WrapStyle: 2
-ScaledBorderAndShadow: yes
-YCbCr Matrix: TV.601
-
-[V4+ Styles]
-Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Noto Sans KR,${fontSize},&H00FFFFFF,&H000000FF,&H00000000,&H99000000,-1,0,0,0,100,100,0,0,1,7,3,2,44,44,340,1
-
-[Events]
-Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,${end},Default,,0,0,0,,{\\fad(120,120)}${text}
-`;
+  return buildSceneAss({ subtitle, durationSec, templateId: 'modern-shorts', platformId: 'youtube' });
 }
 
 function writeFontsConf(filePath) {
@@ -204,53 +165,133 @@ async function resolveSceneImage(scene, workDir, index) {
   throw new Error('지원하지 않는 이미지 주소 형식입니다.');
 }
 
-async function renderSceneSegment(sc, workDir, { fontsDir, idx, total }) {
-  const assPath = path.join(workDir, `sub_${idx}.ass`);
-  fs.writeFileSync(assPath, buildAss(sc.subtitle, sc.dur));
-  const frames = sc.frames;
-  const zStep = Math.max(0.0004, 0.14 / Math.max(1, frames)).toFixed(6);
+/** 이미지 파일의 가로×세로를 ffmpeg 출력에서 읽어온다 (ffprobe 없는 Render 환경에서도 동작) */
+function probeImageSize(filePath) {
+  return new Promise((resolve) => {
+    let err = '';
+    let child;
+    try {
+      child = spawn(FFMPEG, ['-hide_banner', '-i', filePath], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env } });
+    } catch {
+      resolve(null);
+      return;
+    }
+    child.stderr.on('data', (d) => {
+      err += d.toString();
+      if (err.length > 12000) err = err.slice(-8000);
+    });
+    child.on('error', () => resolve(null));
+    child.on('close', () => {
+      const m = err.match(/(\d{2,5})x(\d{2,5})/);
+      if (!m) return resolve(null);
+      const width = Number(m[1]);
+      const height = Number(m[2]);
+      if (!width || !height) return resolve(null);
+      return resolve({ width, height });
+    });
+  });
+}
 
-  let zoompan;
-  if (sc.motion === 'zoom-out') {
-    zoompan = `zoompan=z='if(lte(on,1),1.14,max(zoom-${zStep},1.0))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${WIDTH}x${HEIGHT}:fps=${FPS}`;
-  } else if (sc.motion === 'pan') {
-    const dir = idx % 2 === 0 ? '' : `(1-`;
+function zoompanFor(motion, frames, idx, outW, outH) {
+  const zStep = Math.max(0.0004, 0.14 / Math.max(1, frames)).toFixed(6);
+  const s = `s=${outW}x${outH}:fps=${FPS}`;
+  if (motion === 'zoom-out') {
+    return `zoompan=z='if(lte(on,1),1.14,max(zoom-${zStep},1.0))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:${s}`;
+  }
+  if (motion === 'pan') {
     const expr = idx % 2 === 0 ? `(iw-iw/zoom)*on/${Math.max(1, frames - 1)}` : `(iw-iw/zoom)*(1-on/${Math.max(1, frames - 1)})`;
-    zoompan = `zoompan=z='1.12':x='${expr}':y='ih/2-(ih/zoom/2)':d=${frames}:s=${WIDTH}x${HEIGHT}:fps=${FPS}`;
-    void dir;
-  } else {
-    zoompan = `zoompan=z='min(zoom+${zStep},1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${WIDTH}x${HEIGHT}:fps=${FPS}`;
+    return `zoompan=z='1.12':x='${expr}':y='ih/2-(ih/zoom/2)':d=${frames}:${s}`;
+  }
+  return `zoompan=z='min(zoom+${zStep},1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:${s}`;
+}
+
+async function renderSceneSegment(sc, workDir, { fontsDir, idx, total, templateId, platformId, bannerText, sceneCount }) {
+  const assPath = path.join(workDir, `sub_${idx}.ass`);
+  fs.writeFileSync(
+    assPath,
+    buildSceneAss({
+      subtitle: sc.subtitle,
+      auxSubtitle: sc.auxSubtitle,
+      auxEnabled: sc.auxEnabled,
+      highlightWords: sc.highlightWords,
+      durationSec: sc.dur,
+      templateId,
+      platformId,
+      bannerText,
+      sceneIndex: idx,
+      sceneCount: sceneCount || total || 1,
+      sceneTitle: sc.title || '',
+    }),
+  );
+  const frames = sc.frames;
+  const assFilter = `ass=filename=${escapeFilterPath(assPath)}:fontsdir=${escapeFilterPath(fontsDir)}`;
+  const encArgs = [
+    '-frames:v', String(frames),
+    '-r', String(FPS),
+    '-c:v', 'libx264',
+    '-preset', 'ultrafast',
+    '-threads', '2',
+    '-crf', '24',
+    '-pix_fmt', 'yuv420p',
+    '-movflags', '+faststart',
+    '-an',
+  ];
+  const segPath = path.join(workDir, `seg_${idx}.mp4`);
+  const layout = resolveLayout(templateId, platformId);
+  const motion = sc.motion;
+  const aspect = sc.aspect || 'cover-zoom';
+
+  // ── 깔끔 카드형: 어두운 여백 위에 둥근 카드로 사진을 배치 ──
+  if (templateId === 'clean-card' && sc.imgPath) {
+    const c = layout.card;
+    const cw = c.w;
+    const ch = c.h;
+    const zCard = zoompanFor(motion, frames, idx, cw, ch);
+    let cardChain;
+    if (aspect === 'blur-fit') {
+      cardChain = `[0:v]split=2[a][b];[a]scale=${cw * 2}:${ch * 2}:force_original_aspect_ratio=increase,crop=${cw * 2}:${ch * 2},boxblur=22:2,eq=brightness=-0.24:saturation=0.85[b1];[b]scale=${cw * 2}:${ch * 2}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[b2];[b1][b2]overlay=(W-w)/2:(H-h)/2,${zCard},format=yuv420p[card]`;
+    } else {
+      cardChain = `[0:v]scale=${cw * 2}:${ch * 2}:force_original_aspect_ratio=increase,crop=${cw * 2}:${ch * 2},${zCard},format=yuv420p[card]`;
+    }
+    const bgDur = Math.min(15, sc.dur + 0.5).toFixed(2);
+    const fc = `${cardChain};[1:v]trim=duration=${bgDur},setpts=PTS-STARTPTS[bg];[bg][card]overlay=${c.x}:${c.y}:shortest=1,${assFilter},format=yuv420p[v]`;
+    await runFfmpeg([
+      '-i', sc.imgPath,
+      '-f', 'lavfi', '-i', `color=c=${layoutCleanBg(templateId)}:s=${WIDTH}x${HEIGHT}:r=${FPS}`,
+      '-filter_complex', fc,
+      '-map', '[v]',
+      ...encArgs,
+      segPath,
+    ]);
+    return segPath;
   }
 
+  // ── 블러 배경 피팅 (가로·정사각 사진): 어둡게 블러 처리한 9:16 배경 + 비율 유지 원본 + 부드러운 줌 ──
+  if (aspect === 'blur-fit') {
+    const zStep = Math.max(0.0002, 0.06 / Math.max(1, frames)).toFixed(6);
+    const zSub = `zoompan=z='min(zoom+${zStep},1.06)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${WIDTH}x${HEIGHT}:fps=${FPS}`;
+    const bgSrc = sc.imgPath ? `[0:v]split=2[a][b]` : `color=c=0x141a2e:s=${WIDTH * 2}x${HEIGHT * 2},split=2[a][b]`;
+    const inputArgs = sc.imgPath ? ['-i', sc.imgPath] : ['-f', 'lavfi', '-i', 'color=c=0x141a2e:s=1440x2560'];
+    const fc = `${bgSrc};[a]scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=increase,crop=${WIDTH * 2}:${HEIGHT * 2},boxblur=24:2,eq=brightness=-0.24:saturation=0.85[bg];[b]scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,${zSub},${assFilter},format=yuv420p[v]`;
+    void inputArgs;
+    const inputs = sc.imgPath ? ['-i', sc.imgPath] : ['-f', 'lavfi', '-i', 'color=c=0x141a2e:s=1440x2560'];
+    await runFfmpeg([...inputs, '-filter_complex', fc, '-map', '[v]', ...encArgs, segPath]);
+    return segPath;
+  }
+
+  // ── 세로 사진 꽉 채우기 (기존 Ken Burns 줌/팬) ──
+  const zoompan = zoompanFor(motion, frames, idx, WIDTH, HEIGHT);
   const scale = `scale=${WIDTH * 2}:${HEIGHT * 2}:force_original_aspect_ratio=increase,crop=${WIDTH * 2}:${HEIGHT * 2}`;
-  const vf = `${scale},${zoompan},ass=filename=${escapeFilterPath(assPath)}:fontsdir=${escapeFilterPath(fontsDir)},format=yuv420p`;
+  const vf = `${scale},${zoompan},${assFilter},format=yuv420p`;
   const inputArgs = sc.imgPath ? ['-i', sc.imgPath] : ['-f', 'lavfi', '-i', `color=c=0x141a2e:s=${WIDTH * 2}x${HEIGHT * 2}`];
-  const segPath = path.join(workDir, `seg_${idx}.mp4`);
-  await runFfmpeg([
-    ...inputArgs,
-    '-vf',
-    vf,
-    '-frames:v',
-    String(frames),
-    '-r',
-    String(FPS),
-    '-c:v',
-    'libx264',
-    '-preset',
-    'ultrafast',
-    '-threads',
-    '2',
-    '-crf',
-    '24',
-    '-pix_fmt',
-    'yuv420p',
-    '-movflags',
-    '+faststart',
-    '-an',
-    segPath,
-  ]);
+  await runFfmpeg([...inputArgs, '-vf', vf, ...encArgs, segPath]);
   void total;
   return segPath;
+}
+
+function layoutCleanBg(templateId) {
+  const tpl = templateId === 'clean-card' ? '0x0E1220' : '0x141a2e';
+  return tpl;
 }
 
 async function buildAudioTrack(prepared, workDir, { bgm, bgmVolume, totalSec, job }) {
@@ -323,7 +364,7 @@ async function runJob(job) {
   const workDir = path.join(DIRS.tmp, `job-${job.id}`);
   fs.mkdirSync(workDir, { recursive: true });
   try {
-    const { scenes, voice, bgm, bgmVolume, autoTts } = job.payload;
+    const { scenes, voice, bgm, bgmVolume, autoTts, templateId, targetPlatform, aspectMode, bannerText } = job.payload;
     const fontsConf = path.join(workDir, 'fonts.conf');
     writeFontsConf(fontsConf);
     process.env.FONTCONFIG_FILE = fontsConf;
@@ -366,11 +407,23 @@ async function runJob(job) {
       if (!Number.isFinite(dur) || dur <= 0) dur = audioDur ? audioDur + 0.4 : 5;
       if (audioDur) dur = Math.max(dur, audioDur + 0.35);
       dur = Math.round(Math.max(1.5, Math.min(15, dur)) * 10) / 10;
+      const size = imgPath ? await probeImageSize(imgPath) : null;
+      // 씬별 지정(블러 맞춤 / 꽉 채움)이 있으면 우선, 없으면(auto) 프로젝트 설정을 따른다
+      const sceneFit = normalizeAspectMode(sc.fitMode || sc.aspectMode || 'auto');
+      const requestedFit = sceneFit !== 'auto' ? sceneFit : aspectMode;
+      const aspect = resolveAspectMode(requestedFit, size?.width || null, size?.height || null);
       prepared.push({
         index: i,
+        title: sc.title || '',
         subtitle: sc.subtitle || sc.narration || '',
+        auxSubtitle: typeof sc.auxSubtitle === 'string' ? sc.auxSubtitle : '',
+        auxEnabled: sc.auxEnabled !== false,
+        highlightWords: normalizeHighlightWords(sc.highlightWords),
         motion: ['zoom-in', 'zoom-out', 'pan'].includes(sc.motion) ? sc.motion : 'zoom-in',
         imgPath,
+        imgWidth: size?.width || null,
+        imgHeight: size?.height || null,
+        aspect,
         audioPath,
         audioDur,
         dur,
@@ -385,7 +438,15 @@ async function runJob(job) {
     const segPaths = [];
     for (let i = 0; i < prepared.length; i += 1) {
       setProgress(job, 44 + (i / prepared.length) * 26, `장면 ${i + 1}/${prepared.length} 영상 렌더링 중…`);
-      const seg = await renderSceneSegment(prepared[i], workDir, { fontsDir: FONTS_DIR, idx: i, total: prepared.length });
+      const seg = await renderSceneSegment(prepared[i], workDir, {
+        fontsDir: FONTS_DIR,
+        idx: i,
+        total: prepared.length,
+        templateId,
+        platformId: targetPlatform,
+        bannerText,
+        sceneCount: prepared.length,
+      });
       segPaths.push(seg);
     }
 
@@ -444,6 +505,10 @@ async function runJob(job) {
       height: HEIGHT,
       fps: FPS,
       sceneCount: prepared.length,
+      templateId,
+      targetPlatform,
+      aspectMode,
+      aspects: prepared.map((p) => ({ index: p.index, mode: p.aspect, width: p.imgWidth, height: p.imgHeight })),
       warnings: job.warnings,
     };
     job.status = 'done';
@@ -488,6 +553,10 @@ export function createRenderJob(payload = {}) {
       bgm: payload.bgm || 'none',
       bgmVolume: payload.bgmVolume ?? 0.12,
       autoTts: payload.autoTts !== false,
+      templateId: normalizeTemplateId(payload.templateId),
+      targetPlatform: normalizePlatform(payload.targetPlatform),
+      aspectMode: normalizeAspectMode(payload.aspectMode),
+      bannerText: String(payload.bannerText || '').slice(0, 60),
     },
     result: null,
     error: null,

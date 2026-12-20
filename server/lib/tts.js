@@ -848,6 +848,18 @@ export function resolveAudio(audioId) {
   return { filePath: entry.filePath, durationSec: entry.meta?.durationSec || null, voice: entry.meta?.voice || null };
 }
 
+/** 업로드된 MP3/WAV 버퍼의 재생 길이(초)를 측정한다 (씬 길이 자동 싱크용) */
+export async function audioDurationFromBuffer(buffer, mime = 'audio/mpeg') {
+  try {
+    const meta = await parseBuffer(buffer, { mimeType: mime }, { duration: true });
+    const d = meta?.format?.duration;
+    if (Number.isFinite(d) && d > 0) return Math.round(d * 100) / 100;
+  } catch {
+    /* 아래에서 null */
+  }
+  return null;
+}
+
 export function audioDurationFromFile(filePath) {
   return parseBuffer(fs.readFileSync(filePath), { mimeType: 'audio/mpeg' }, { duration: true })
     .then((m) => m?.format?.duration || null)

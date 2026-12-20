@@ -6,11 +6,17 @@ import PreviewPlayer from './components/PreviewPlayer.jsx';
 import RenderPanel from './components/RenderPanel.jsx';
 import ExportPanel from './components/ExportPanel.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
+import StylePanel from './components/StylePanel.jsx';
 
 const LS_KEY = 'daehan-shorts:geminiKey';
 const LS_MODEL = 'daehan-shorts:geminiModel';
 const LS_VOICE = 'daehan-shorts:voice';
 const LS_TARGET = 'daehan-shorts:targetDuration';
+const LS_TEMPLATE = 'daehan-shorts:templateId';
+const LS_PLATFORM = 'daehan-shorts:targetPlatform';
+const LS_ASPECT = 'daehan-shorts:aspectMode';
+const LS_OUTRO = 'daehan-shorts:includeOutro';
+const LS_SAFEZONE = 'daehan-shorts:showSafeZone';
 
 const FALLBACK_VOICES = [
   { id: 'gemini-ko-kr-commercial-12', provider: 'gemini', group: 'gemini', name: '하은', gender: '여성', desc: '발랄한 쇼츠 크리에이터 · 밝고 경쾌한 20대 여성 톤', badge: '추천' },
@@ -36,6 +42,13 @@ export default function App() {
     const saved = Number(localStorage.getItem(LS_TARGET));
     return Number.isFinite(saved) && saved >= 30 && saved <= 60 ? Math.round(saved) : 45;
   });
+  // v1.3.0 연출 스타일 · 플랫폼 최적화
+  const [templateId, setTemplateIdState] = useState(() => localStorage.getItem(LS_TEMPLATE) || 'modern-shorts');
+  const [targetPlatform, setTargetPlatformState] = useState(() => localStorage.getItem(LS_PLATFORM) || 'youtube');
+  const [aspectMode, setAspectModeState] = useState(() => localStorage.getItem(LS_ASPECT) || 'auto');
+  const [includeOutro, setIncludeOutroState] = useState(() => localStorage.getItem(LS_OUTRO) !== '0');
+  const [showSafeZone, setShowSafeZone] = useState(() => localStorage.getItem(LS_SAFEZONE) === '1');
+  const [recommendedBgm, setRecommendedBgm] = useState(null);
   const [previewVoiceId, setPreviewVoiceId] = useState(null); // 지금 재생 중인 성우
   const [previewLoadingId, setPreviewLoadingId] = useState(null); // 미리듣기 합성 중인 성우
   const previewAudioRef = useRef(null);
@@ -112,6 +125,27 @@ export default function App() {
     const n = Math.max(30, Math.min(60, Math.round(Number(sec) || 45)));
     setTargetDurationState(n);
     localStorage.setItem(LS_TARGET, String(n));
+  }, []);
+
+  const changeTemplate = useCallback((id) => {
+    setTemplateIdState(id);
+    localStorage.setItem(LS_TEMPLATE, id);
+  }, []);
+  const changePlatform = useCallback((id) => {
+    setTargetPlatformState(id);
+    localStorage.setItem(LS_PLATFORM, id);
+  }, []);
+  const changeAspectMode = useCallback((id) => {
+    setAspectModeState(id);
+    localStorage.setItem(LS_ASPECT, id);
+  }, []);
+  const changeIncludeOutro = useCallback((v) => {
+    setIncludeOutroState(Boolean(v));
+    localStorage.setItem(LS_OUTRO, v ? '1' : '0');
+  }, []);
+  const changeShowSafeZone = useCallback((v) => {
+    setShowSafeZone(Boolean(v));
+    localStorage.setItem(LS_SAFEZONE, v ? '1' : '0');
   }, []);
 
   // ── 성우 미리듣기 (POST /api/tts/preview → 짧은 샘플 재생) ─────────────
@@ -270,6 +304,10 @@ export default function App() {
           geminiApiKey: geminiKey.trim() || undefined,
           model: geminiModel.trim() || undefined,
           targetDurationSec: targetDuration,
+          templateId,
+          targetPlatform,
+          aspectMode,
+          includeOutro,
         },
       });
       const nextScenes = (res.scenes || []).map((sc, i) => ({
@@ -280,22 +318,35 @@ export default function App() {
         imageUrl: sc.imageUrl || '',
         motion: sc.motion || 'zoom-in',
         durationSec: sc.durationSec || 5,
+        highlightWords: Array.isArray(sc.highlightWords) ? sc.highlightWords : [],
+        auxSubtitle: sc.auxSubtitle || '',
+        auxEnabled: sc.auxEnabled !== false,
+        fitMode: sc.fitMode || 'auto',
         audioId: null,
         audioUrl: null,
         audioDuration: null,
+        audioName: null,
       }));
       setScenes(nextScenes);
       setMetadata(res.metadata || null);
       setProjectTitle(res.title || source.title || '');
       setScriptProvider(res.provider ? `${res.provider}${res.model ? ` · ${res.model}` : ''}` : '');
       setScriptWarning(res.warning || '');
+      // 자동 BGM 매칭 — 글의 톤에 맞는 트랙과 볼륨을 자동 적용 (사용자가 이후 자유롭게 변경 가능)
+      const rec = res.recommendedBgm || null;
+      setRecommendedBgm(rec);
+      if (rec && rec.bgmId) {
+        setBgm(rec.bgmId);
+        setBgmVolume(Number(rec.bgmVolume) || 0.12);
+      }
       setCurrentScene(0);
       setPlaying(false);
       setRenderJob(null);
+      const bgmNote = rec?.bgmId && rec.bgmId !== 'none' ? ` · BGM 자동 추천(${({ calm: '잔잔한 감성', bright: '밝고 경쾌한', cinematic: '시네마틱' }[rec.bgmId] || rec.bgmId)})` : '';
       showToast(
         res.provider === 'gemini'
-          ? `AI가 ${nextScenes.length}개 장면(${targetDuration}초 목표) 대본을 만들었어요!`
-          : `기본 대본 ${nextScenes.length}개 장면(${targetDuration}초 목표)을 만들었어요.`,
+          ? `AI가 ${nextScenes.length}개 장면(${targetDuration}초 목표) 대본을 만들었어요!${bgmNote}`
+          : `기본 대본 ${nextScenes.length}개 장면(${targetDuration}초 목표)을 만들었어요.${bgmNote}`,
         'success',
       );
     } catch (err) {
@@ -338,9 +389,14 @@ export default function App() {
         imageUrl: img,
         motion: ['zoom-in', 'zoom-out', 'pan'][prev.length % 3],
         durationSec: 5,
+        highlightWords: [],
+        auxSubtitle: '',
+        auxEnabled: true,
+        fitMode: 'auto',
         audioId: null,
         audioUrl: null,
         audioDuration: null,
+        audioName: null,
       },
     ]);
   }
@@ -349,7 +405,7 @@ export default function App() {
     setScenes((prev) => {
       const sc = prev[idx];
       if (!sc) return prev;
-      const copy = { ...sc, id: newId(), audioId: null, audioUrl: null, audioDuration: null, title: `${sc.title} (복사)` };
+      const copy = { ...sc, id: newId(), audioId: null, audioUrl: null, audioDuration: null, audioName: null, title: `${sc.title} (복사)` };
       const next = [...prev];
       next.splice(idx + 1, 0, copy);
       return next;
@@ -361,6 +417,35 @@ export default function App() {
       const up = await uploadImageFile(file);
       setScenes((prev) => prev.map((sc, i) => (i === idx ? { ...sc, imageUrl: up.url } : sc)));
       showToast('장면 사진을 바꿨어요.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function handleSceneAudio(idx, file) {
+    try {
+      if (!file) return;
+      if (!/^audio\//.test(file.type || '') && !/\.(mp3|wav)$/i.test(file.name || '')) {
+        throw new Error('MP3·WAV 오디오 파일만 업로드할 수 있습니다.');
+      }
+      if (file.size > 20 * 1024 * 1024) throw new Error('오디오 파일은 20MB 이하로 올려 주세요.');
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await api('/api/upload-audio', { method: 'POST', body: { dataUrl, name: file.name } });
+      setScenes((prev) =>
+        prev.map((sc, i) => {
+          if (i !== idx) return sc;
+          const synced = Math.round(Math.max(Number(sc.durationSec) || 0, (res.durationSec || 0) + 0.45) * 10) / 10;
+          return {
+            ...sc,
+            audioId: res.audioId,
+            audioUrl: res.audioUrl,
+            audioDuration: res.durationSec,
+            audioName: res.name || file.name,
+            durationSec: synced,
+          };
+        }),
+      );
+      showToast(`🎧 업로드한 오디오(${res.durationSec}초)로 장면 ${idx + 1} 음성을 교체했어요.`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -380,7 +465,7 @@ export default function App() {
         prev.map((sc) => {
           if (sc.id !== sceneId) return sc;
           const synced = Math.round(Math.max(Number(sc.durationSec) || 0, (res.durationSec || 0) + 0.45) * 10) / 10;
-          return { ...sc, audioId: res.audioId, audioUrl: res.audioUrl, audioDuration: res.durationSec, durationSec: synced };
+          return { ...sc, audioId: res.audioId, audioUrl: res.audioUrl, audioDuration: res.durationSec, audioName: null, durationSec: synced };
         }),
       );
       const engine =
@@ -441,6 +526,10 @@ export default function App() {
           title: sc.title,
           narration: sc.narration,
           subtitle: sc.subtitle,
+          auxSubtitle: sc.auxSubtitle || '',
+          auxEnabled: sc.auxEnabled !== false,
+          highlightWords: Array.isArray(sc.highlightWords) ? sc.highlightWords : [],
+          fitMode: sc.fitMode || 'auto',
           imageUrl: sc.imageUrl,
           motion: sc.motion,
           durationSec: Number(sc.durationSec) || 5,
@@ -449,6 +538,10 @@ export default function App() {
         voice,
         bgm,
         bgmVolume,
+        templateId,
+        targetPlatform,
+        aspectMode,
+        bannerText: projectTitle || '',
       };
       const job = await api('/api/render-video', { method: 'POST', body: payload });
       setRenderJob(job);
@@ -543,6 +636,26 @@ export default function App() {
             onOpenSettings={() => setShowSettings(true)}
           />
 
+          <StylePanel
+            templates={config?.templates}
+            platforms={config?.platforms}
+            aspectModes={config?.aspectModes}
+            outroPhrase={config?.outroPhrase}
+            templateId={templateId}
+            setTemplateId={changeTemplate}
+            targetPlatform={targetPlatform}
+            setTargetPlatform={changePlatform}
+            aspectMode={aspectMode}
+            setAspectMode={changeAspectMode}
+            includeOutro={includeOutro}
+            setIncludeOutro={changeIncludeOutro}
+            showSafeZone={showSafeZone}
+            setShowSafeZone={changeShowSafeZone}
+            totalDuration={totalDuration}
+            scenesCount={scenes.length}
+            recommendedBgm={recommendedBgm}
+          />
+
           {scenes.length > 0 && (
             <SceneList
               scenes={scenes}
@@ -556,6 +669,7 @@ export default function App() {
               onDuplicate={duplicateScene}
               onAdd={addScene}
               onSceneImage={handleSceneImage}
+              onSceneAudio={handleSceneAudio}
               onTts={synthesizeScene}
               onTtsAll={handleTtsAll}
               ttsBusy={ttsBusy}
@@ -578,6 +692,13 @@ export default function App() {
             bgmVolume={bgmVolume}
             totalDuration={totalDuration}
             projectTitle={projectTitle}
+            templateId={templateId}
+            targetPlatform={targetPlatform}
+            aspectMode={aspectMode}
+            showSafeZone={showSafeZone}
+            layouts={config?.layouts}
+            templates={config?.templates}
+            platforms={config?.platforms}
           />
 
           <RenderPanel
@@ -593,6 +714,10 @@ export default function App() {
             renderError={renderError}
             onRender={handleRender}
             onCopy={handleCopy}
+            recommendedBgm={recommendedBgm}
+            templateId={templateId}
+            targetPlatform={targetPlatform}
+            aspectMode={aspectMode}
           />
 
           <ExportPanel

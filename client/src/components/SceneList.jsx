@@ -6,6 +6,12 @@ const MOTIONS = [
   { id: 'pan', label: '↔️ 패닝 (좌우 이동)' },
 ];
 
+const FIT_MODES = [
+  { id: 'auto', label: '자동 (추천)' },
+  { id: 'blur-fit', label: '블러 맞춤 (안 잘림)' },
+  { id: 'cover-zoom', label: '꽉 채움' },
+];
+
 export default function SceneList({
   scenes,
   currentScene,
@@ -16,6 +22,7 @@ export default function SceneList({
   onDuplicate,
   onAdd,
   onSceneImage,
+  onSceneAudio,
   onTts,
   onTtsAll,
   ttsBusy,
@@ -33,7 +40,7 @@ export default function SceneList({
         <div className="grow">
           <h2>장면 편집</h2>
           <p>
-            {scenes.length}개 장면 · 총 {formatSec(totalDuration)} — 대사·자막·사진·목소리·움직임을 자유롭게 고치세요.
+            {scenes.length}개 장면 · 총 {formatSec(totalDuration)} — 대사·자막·강조 단어·보조자막·사진·목소리·움직임을 자유롭게 고치세요.
           </p>
         </div>
         <div className="row gap-sm wrap">
@@ -49,8 +56,9 @@ export default function SceneList({
       <div className="scene-list">
         {scenes.map((sc, i) => {
           const busy = Boolean(ttsBusy[sc.id]);
+          const hlText = (Array.isArray(sc.highlightWords) ? sc.highlightWords : []).join(', ');
           return (
-            <article key={sc.id} className={`scene-card ${currentScene === i ? 'scene-card-active' : ''}`} onClick={() => onSelectScene(i)}>
+            <article key={sc.id} className={`scene-card ${currentScene === i ? 'scene-card-active' : ''}`} onClick={() => onSelectScene(i)} data-scene-index={i}>
               <div className="scene-left">
                 <label className="scene-thumb" title="클릭해서 사진 바꾸기" onClick={(e) => e.stopPropagation()}>
                   {sc.imageUrl ? (
@@ -113,7 +121,7 @@ export default function SceneList({
                   </label>
                   <label className="field">
                     <span className="field-label">
-                      💬 화면 자막 <em>2줄까지 · 줄바꿈으로 나눠요</em>
+                      💬 화면 자막 <em>2줄까지 · 1초 만에 꽂히는 짧은 카피</em>
                     </span>
                     <textarea
                       className="input textarea textarea-sm"
@@ -126,11 +134,71 @@ export default function SceneList({
                   </label>
                 </div>
 
+                <div className="scene-extras">
+                  <label className="mini-check" title="예능/리액션 포인트 보조자막 ON·OFF">
+                    <input
+                      type="checkbox"
+                      checked={sc.auxEnabled !== false}
+                      onChange={(e) => onUpdate(sc.id, { auxEnabled: e.target.checked })}
+                      data-aux-toggle
+                    />
+                    <span>💬 보조자막</span>
+                  </label>
+                  <input
+                    type="text"
+                    className="input input-sm grow aux-input"
+                    value={sc.auxSubtitle || ''}
+                    placeholder="예: 💡 핵심 포인트! · ⚠️ 이거 놓치면 손해"
+                    disabled={sc.auxEnabled === false}
+                    onChange={(e) => onUpdate(sc.id, { auxSubtitle: e.target.value })}
+                    onFocus={() => onSelectScene(i)}
+                    data-aux-input
+                  />
+                </div>
+
+                <div className="scene-extras">
+                  <span className="mini-label">🎯 강조 단어</span>
+                  <input
+                    type="text"
+                    className="input input-sm grow hl-input"
+                    value={hlText}
+                    placeholder="쉼표로 구분 · 예: 비상통화장치, 1순위"
+                    onChange={(e) =>
+                      onUpdate(sc.id, {
+                        highlightWords: e.target.value
+                          .split(/[,，]/)
+                          .map((t) => t.trim())
+                          .filter(Boolean)
+                          .slice(0, 3),
+                      })
+                    }
+                    onFocus={() => onSelectScene(i)}
+                    data-hl-input
+                  />
+                  <span className="mini-hint">자막에 든 단어가 템플릿 포인트 컬러로 강조돼요</span>
+                </div>
+
                 <div className="scene-controls">
                   <label className="mini-field">
                     <span>움직임</span>
                     <select className="input input-sm" value={sc.motion} onChange={(e) => onUpdate(sc.id, { motion: e.target.value })}>
                       {MOTIONS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="mini-field">
+                    <span>사진 맞춤</span>
+                    <select
+                      className="input input-sm"
+                      value={sc.fitMode || 'auto'}
+                      onChange={(e) => onUpdate(sc.id, { fitMode: e.target.value })}
+                      data-fit-mode
+                      title="가로·정사각·3:4 사진은 자동으로 잘리지 않는 블러 배경 피팅이 돼요"
+                    >
+                      {FIT_MODES.map((m) => (
                         <option key={m.id} value={m.id}>
                           {m.label}
                         </option>
@@ -168,9 +236,25 @@ export default function SceneList({
                       <>🎙 성우 녹음</>
                     )}
                   </button>
+                  <label className="btn btn-sm btn-ghost audio-upload-btn" title="Speechma 등에서 직접 뽑은 MP3·WAV 파일로 이 장면 음성을 교체합니다 (길이 자동 측정)">
+                    🎧 MP3 업로드
+                    <input
+                      type="file"
+                      accept=".mp3,.wav,audio/mpeg,audio/wav,audio/*"
+                      hidden
+                      data-audio-upload
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) onSceneAudio(i, f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
                   {sc.audioUrl && (
                     <div className="audio-box">
-                      <span className="audio-badge">🔊 {sc.audioDuration ? `${sc.audioDuration}초` : '음성 준비됨'}</span>
+                      <span className="audio-badge">
+                        {sc.audioName ? `🎧 ${sc.audioName}` : '🔊'} {sc.audioDuration ? `${sc.audioDuration}초` : '음성 준비됨'}
+                      </span>
                       <audio src={sc.audioUrl} controls preload="none" />
                     </div>
                   )}
@@ -181,7 +265,8 @@ export default function SceneList({
         })}
       </div>
       <div className="hint">
-        💡 장면 카드를 누르면 오른쪽 9:16 미리보기가 그 장면으로 이동해요. 성우 녹음을 하면 실제 음성 길이에 맞춰 장면 길이가 자동으로 맞춰집니다.
+        💡 장면 카드를 누르면 오른쪽 9:16 미리보기가 그 장면으로 이동해요. 성우 녹음이나 MP3 업로드를 하면 실제 음성 길이에 맞춰 장면 길이가 자동으로 맞춰집니다.
+        사진이 9:16과 비율이 다르면 ‘자동’은 잘리지 않는 블러 배경 피팅으로 보여 주고, 장면별로 ‘꽉 채움’도 고를 수 있어요.
       </div>
     </section>
   );
