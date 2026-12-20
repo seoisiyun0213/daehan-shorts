@@ -10,6 +10,18 @@ import SettingsModal from './components/SettingsModal.jsx';
 const LS_KEY = 'daehan-shorts:geminiKey';
 const LS_MODEL = 'daehan-shorts:geminiModel';
 const LS_VOICE = 'daehan-shorts:voice';
+const LS_TARGET = 'daehan-shorts:targetDuration';
+
+const FALLBACK_VOICES = [
+  { id: 'ko-KR-SunHiNeural', name: '선희', gender: '여성', desc: '밝고 또렷한 여성 · 시선을 끄는 훅에 잘 어울려요', badge: '추천' },
+  { id: 'ko-KR-InJoonNeural', name: '인준', gender: '남성', desc: '신뢰감 있는 뉴스 남성 · 현장·설명형 콘텐츠에 좋아요' },
+  { id: 'ko-KR-HyunsuMultilingualNeural', name: '현수', gender: '남성', desc: '차분한 설명형 남성 · 정보 전달에 안정적이에요' },
+  { id: 'en-US-AvaMultilingualNeural', name: '아바', gender: '여성', desc: '표정 풍부하고 친근한 여성 · 멀티링구얼(한국어 지원)' },
+  { id: 'en-US-EmmaMultilingualNeural', name: '엠마', gender: '여성', desc: '밝고 경쾌한 대화형 여성 · 멀티링구얼(한국어 지원)' },
+  { id: 'en-US-AndrewMultilingualNeural', name: '앤드루', gender: '남성', desc: '따뜻하고 자신감 있는 남성 · 멀티링구얼(한국어 지원)' },
+  { id: 'en-US-BrianMultilingualNeural', name: '브라이언', gender: '남성', desc: '편안한 캐주얼 남성 · 멀티링구얼(한국어 지원)' },
+  { id: 'en-AU-WilliamMultilingualNeural', name: '윌리엄', gender: '남성', desc: '친근하고 부드러운 남성 · 멀티링구얼(한국어 지원)' },
+];
 
 export default function App() {
   const [config, setConfig] = useState(null);
@@ -17,6 +29,14 @@ export default function App() {
   const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem(LS_KEY) || '');
   const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem(LS_MODEL) || '');
   const [voice, setVoice] = useState(() => localStorage.getItem(LS_VOICE) || 'ko-KR-SunHiNeural');
+  const [targetDuration, setTargetDurationState] = useState(() => {
+    const saved = Number(localStorage.getItem(LS_TARGET));
+    return Number.isFinite(saved) && saved >= 30 && saved <= 60 ? Math.round(saved) : 45;
+  });
+  const [previewVoiceId, setPreviewVoiceId] = useState(null); // 지금 재생 중인 성우
+  const [previewLoadingId, setPreviewLoadingId] = useState(null); // 미리듣기 합성 중인 성우
+  const previewAudioRef = useRef(null);
+  const previewCacheRef = useRef(new Map());
   const [bgm, setBgm] = useState('none');
   const [bgmVolume, setBgmVolume] = useState(0.12);
 
@@ -73,16 +93,93 @@ export default function App() {
     }
   }, [showToast]);
 
-  const voices = config?.voices || [
-    { id: 'ko-KR-SunHiNeural', name: '선희', gender: '여성', desc: '밝고 또렷한 여성 성우' },
-    { id: 'ko-KR-InJoonNeural', name: '인준', gender: '남성', desc: '신뢰감 있는 남성 성우' },
-    { id: 'ko-KR-HyunsuMultilingualNeural', name: '현수', gender: '남성', desc: '부드러운 남성 성우' },
-  ];
+  const voices = config?.voices?.length ? config.voices : FALLBACK_VOICES;
 
   const changeVoice = (v) => {
     setVoice(v);
     localStorage.setItem(LS_VOICE, v);
   };
+
+  const changeTargetDuration = useCallback((sec) => {
+    const n = Math.max(30, Math.min(60, Math.round(Number(sec) || 45)));
+    setTargetDurationState(n);
+    localStorage.setItem(LS_TARGET, String(n));
+  }, []);
+
+  // ── 성우 미리듣기 (POST /api/tts/preview → 짧은 샘플 재생) ─────────────
+  const stopPreview = useCallback(() => {
+    const a = previewAudioRef.current;
+    if (a) {
+      try {
+        a.pause();
+        a.currentTime = 0;
+      } catch {
+        /* ignore */
+      }
+    }
+    previewAudioRef.current = null;
+    setPreviewVoiceId(null);
+  }, []);
+
+  const handlePreviewVoice = useCallback(
+    async (v) => {
+      // 같은 성우를 다시 누르면 정지
+      if (previewVoiceId === v.id && previewAudioRef.current) {
+        stopPreview();
+        return;
+      }
+      stopPreview();
+      setPreviewLoadingId(v.id);
+      try {
+        let audioUrl = previewCacheRef.current.get(v.id);
+        if (!audioUrl) {
+          const res = await api('/api/tts/preview', { method: 'POST', body: { voice: v.id } });
+          audioUrl = res.audioUrl;
+          previewCacheRef.current.set(v.id, audioUrl);
+        }
+        const audio = new Audio(audioUrl);
+        previewAudioRef.current = audio;
+        audio.onended = () => {
+          if (previewAudioRef.current === audio) {
+            previewAudioRef.current = null;
+            setPreviewVoiceId(null);
+          }
+        };
+        audio.onerror = () => {
+          if (previewAudioRef.current === audio) {
+            previewAudioRef.current = null;
+            setPreviewVoiceId(null);
+            showToast('미리듣기 재생에 실패했어요.', 'error');
+          }
+        };
+        setPreviewVoiceId(v.id);
+        try {
+          await audio.play();
+        } catch {
+          /* 헤드리스·자동재생 제한 환경은 무시하고 재생 시도만 */
+        }
+      } catch (err) {
+        showToast(`미리듣기 실패: ${err.message}`, 'error');
+      } finally {
+        setPreviewLoadingId(null);
+      }
+    },
+    [previewVoiceId, showToast, stopPreview],
+  );
+
+  useEffect(
+    () => () => {
+      // 언마운트 시 재생 중지
+      if (previewAudioRef.current) {
+        try {
+          previewAudioRef.current.pause();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [],
+  );
 
   const totalDuration = useMemo(
     () => Math.round(scenes.reduce((a, s) => a + (Number(s.durationSec) || 0), 0) * 10) / 10,
@@ -163,6 +260,7 @@ export default function App() {
           url: source.url,
           geminiApiKey: geminiKey.trim() || undefined,
           model: geminiModel.trim() || undefined,
+          targetDurationSec: targetDuration,
         },
       });
       const nextScenes = (res.scenes || []).map((sc, i) => ({
@@ -185,7 +283,12 @@ export default function App() {
       setCurrentScene(0);
       setPlaying(false);
       setRenderJob(null);
-      showToast(res.provider === 'gemini' ? `AI가 ${nextScenes.length}개 장면 대본을 만들었어요!` : `기본 대본 ${nextScenes.length}개 장면을 만들었어요.`, 'success');
+      showToast(
+        res.provider === 'gemini'
+          ? `AI가 ${nextScenes.length}개 장면(${targetDuration}초 목표) 대본을 만들었어요!`
+          : `기본 대본 ${nextScenes.length}개 장면(${targetDuration}초 목표)을 만들었어요.`,
+        'success',
+      );
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -414,6 +517,11 @@ export default function App() {
             voices={voices}
             voice={voice}
             setVoice={changeVoice}
+            targetDuration={targetDuration}
+            setTargetDuration={changeTargetDuration}
+            onPreviewVoice={handlePreviewVoice}
+            previewVoiceId={previewVoiceId}
+            previewLoadingId={previewLoadingId}
             geminiActive={geminiActive}
             onOpenSettings={() => setShowSettings(true)}
           />

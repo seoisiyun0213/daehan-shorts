@@ -20,9 +20,20 @@ export default function SourcePanel({
   voices,
   voice,
   setVoice,
+  targetDuration,
+  setTargetDuration,
+  onPreviewVoice,
+  previewVoiceId,
+  previewLoadingId,
   geminiActive,
   onOpenSettings,
 }) {
+  const durationCopy =
+    targetDuration === 30
+      ? '30초 세로 쇼츠용 4~5개 장면(훅 → 핵심 → 팁 → 안내)을 빠르고 임팩트 있게 만들어요.'
+      : targetDuration === 60
+        ? '60초 세로 쇼츠용 7~8개 장면(훅 → 상황 → 원인 → 해결 → 추가 포인트 → 결과 → 안내)으로 사례와 핵심 포인트를 충분히 설명해요.'
+        : '45초 세로 쇼츠용 5~6개 장면(훅 → 상황 → 해결 → 결과 → 안내)과 유튜브·인스타·네이버용 제목·해시태그를 한 번에 만들어요.';
   const fileRef = useRef(null);
   const hasSource = Boolean(source.text || source.title || source.images.length);
 
@@ -143,32 +154,98 @@ export default function SourcePanel({
         <div className="step-badge step-badge-2">2</div>
         <div>
           <h2>AI 쇼츠 대본 만들기</h2>
-          <p>30~45초 세로 쇼츠용 5~6개 장면(훅 → 상황 → 해결 → 결과 → 안내)과 유튜브·인스타·네이버용 제목·해시태그를 한 번에 만들어요.</p>
+          <p>{durationCopy}</p>
+        </div>
+      </div>
+
+      <div className="duration-box">
+        <div className="duration-head">
+          <span className="field-label">⏱ 목표 영상 길이 <em>30~60초</em></span>
+          <strong className="duration-value">{targetDuration}초</strong>
+        </div>
+        <div className="duration-presets" role="group" aria-label="목표 영상 길이 선택">
+          {[
+            { sec: 30, sub: '4~5장면 · 빠르게' },
+            { sec: 45, sub: '5~6장면 · 표준' },
+            { sec: 60, sub: '7~8장면 · 충분히' },
+          ].map((d) => (
+            <button
+              key={d.sec}
+              type="button"
+              className={`duration-btn ${targetDuration === d.sec ? 'active' : ''}`}
+              onClick={() => setTargetDuration(d.sec)}
+              aria-pressed={targetDuration === d.sec}
+              data-duration={d.sec}
+            >
+              <strong>{d.sec}초</strong>
+              <em>{d.sub}</em>
+            </button>
+          ))}
+        </div>
+        <input
+          type="range"
+          className="duration-slider"
+          min="30"
+          max="60"
+          step="1"
+          value={targetDuration}
+          onChange={(e) => setTargetDuration(Number(e.target.value))}
+          aria-label="목표 영상 길이 조절 (30~60초)"
+        />
+        <div className="duration-scale">
+          <span>30초</span>
+          <span>45초</span>
+          <span>60초</span>
+        </div>
+        <div className="hint">
+          길이에 따라 장면 수와 대사 분량이 자동으로 달라져요 — 30초는 4~5씬(씬당 45~65자), 45초는 5~6씬(60~80자), 60초는 7~8씬(65~90자).
         </div>
       </div>
 
       <div className="voice-row">
         <div className="field grow">
-          <span className="field-label">성우 목소리</span>
+          <span className="field-label">
+            🎙 성우 목소리 <em>{voices.length}명 · 🔊 미리듣기로 들어보고 고르세요</em>
+          </span>
           <div className="voice-pills">
-            {voices.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                className={`voice-pill ${voice === v.id ? 'active' : ''}`}
-                onClick={() => setVoice(v.id)}
-                title={v.desc}
-              >
-                <span className="voice-emoji">{v.gender === '여성' ? '👩‍🎤' : '👨‍🎤'}</span>
-                <span>
-                  <strong>{v.name}</strong>
-                  <em>
-                    {v.gender} · {v.id.includes('SunHi') ? '선희' : v.id.includes('InJoon') ? '인준' : '현수'}
-                  </em>
-                </span>
-                {v.badge && <i className="voice-badge">{v.badge}</i>}
-              </button>
-            ))}
+            {voices.map((v) => {
+              const playing = previewVoiceId === v.id;
+              const loading = previewLoadingId === v.id;
+              return (
+                <div key={v.id} className={`voice-card ${voice === v.id ? 'active' : ''}`}>
+                  <button
+                    type="button"
+                    className={`voice-pill ${voice === v.id ? 'active' : ''}`}
+                    onClick={() => setVoice(v.id)}
+                    title={v.desc}
+                    aria-pressed={voice === v.id}
+                    data-voice-id={v.id}
+                  >
+                    <span className="voice-emoji">{v.gender === '여성' ? '👩‍🎤' : '👨‍🎤'}</span>
+                    <span className="voice-text">
+                      <strong>
+                        {v.name}
+                        {v.badge && <i className="voice-badge">{v.badge}</i>}
+                      </strong>
+                      <em>
+                        {v.gender} · {v.desc}
+                      </em>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`voice-preview-btn ${playing ? 'playing' : ''}`}
+                    onClick={() => onPreviewVoice(v)}
+                    disabled={loading}
+                    aria-label={`${v.name} 미리듣기`}
+                    title={`${v.name} 목소리 미리듣기`}
+                    data-preview-voice={v.id}
+                  >
+                    {loading ? <span className="spinner" /> : playing ? '⏹ 정지' : '🔊 미리듣기'}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -180,7 +257,7 @@ export default function SourcePanel({
               <span className="spinner" /> AI가 대본을 쓰는 중…
             </>
           ) : (
-            <>✨ AI 쇼츠 대본·장면·해시태그 생성</>
+            <>✨ AI 쇼츠 대본 생성 ({targetDuration}초 목표)</>
           )}
         </button>
         {!geminiActive && (

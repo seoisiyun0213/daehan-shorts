@@ -9,34 +9,103 @@ import { DIRS, getEntry, saveBuffer } from './store.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// 모든 목소리는 msedge-tts(Microsoft Edge 읽기 기능)로 실제 합성·재생을 확인한 무료 음성만 등록한다.
+// - 한국어 전용 신경망(ko-KR-*): 선희·인준·현수
+// - 멀티링구얼 신경망(MultilingualNeural): 한국어 입력을 자동 감지해 한국어로 읽는 무료 음성들
+//   ※ ko-KR-BongJin/GookMin/JiMin/SeoHyeon/SoonBok/YuJinNeural 은 Edge 무료 읽기 서비스에서
+//     음성 목록에 없고 합성 시 연결이 거절(close 1007)되어 제외했다. (Azure 유료 전용 음성)
 export const VOICES = [
   {
     id: 'ko-KR-SunHiNeural',
     name: '선희',
     gender: '여성',
-    desc: '밝고 또렷한 여성 성우 · 시선을 끄는 훅에 잘 어울려요',
+    desc: '밝고 또렷한 여성 · 시선을 끄는 훅에 잘 어울려요',
+    tone: '밝고 또렷한 여성',
+    lang: 'ko-KR',
     badge: '추천',
   },
   {
     id: 'ko-KR-InJoonNeural',
     name: '인준',
     gender: '남성',
-    desc: '신뢰감 있는 남성 성우 · 현장·설명형 콘텐츠에 좋아요',
+    desc: '신뢰감 있는 뉴스 남성 · 현장·설명형 콘텐츠에 좋아요',
+    tone: '신뢰감 있는 뉴스 남성',
+    lang: 'ko-KR',
   },
   {
     id: 'ko-KR-HyunsuMultilingualNeural',
     name: '현수',
     gender: '남성',
-    desc: '부드럽고 차분한 남성 성우 · 정보 전달에 안정적이에요',
+    desc: '차분한 설명형 남성 · 정보 전달에 안정적이에요',
+    tone: '차분한 설명형 남성',
+    lang: 'ko-KR',
+  },
+  {
+    id: 'en-US-AvaMultilingualNeural',
+    name: '아바',
+    gender: '여성',
+    desc: '표정 풍부하고 친근한 여성 · 멀티링구얼(한국어 지원)',
+    tone: '표정 풍부한 친근한 여성',
+    lang: 'ko-KR',
+    multilingual: true,
+  },
+  {
+    id: 'en-US-EmmaMultilingualNeural',
+    name: '엠마',
+    gender: '여성',
+    desc: '밝고 경쾌한 대화형 여성 · 멀티링구얼(한국어 지원)',
+    tone: '밝고 경쾌한 대화형 여성',
+    lang: 'ko-KR',
+    multilingual: true,
+  },
+  {
+    id: 'en-US-AndrewMultilingualNeural',
+    name: '앤드루',
+    gender: '남성',
+    desc: '따뜻하고 자신감 있는 남성 · 멀티링구얼(한국어 지원)',
+    tone: '따뜻하고 자신감 있는 남성',
+    lang: 'ko-KR',
+    multilingual: true,
+  },
+  {
+    id: 'en-US-BrianMultilingualNeural',
+    name: '브라이언',
+    gender: '남성',
+    desc: '편안한 캐주얼 남성 · 멀티링구얼(한국어 지원)',
+    tone: '편안하고 캐주얼한 남성',
+    lang: 'ko-KR',
+    multilingual: true,
+  },
+  {
+    id: 'en-AU-WilliamMultilingualNeural',
+    name: '윌리엄',
+    gender: '남성',
+    desc: '친근하고 부드러운 남성 · 멀티링구얼(한국어 지원)',
+    tone: '친근하고 부드러운 남성',
+    lang: 'ko-KR',
+    multilingual: true,
   },
 ];
 
+// 미리듣기(샘플 재생) 대사
+const PREVIEW_TEXT = '안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!';
+
 const DEFAULT_VOICE = VOICES[0].id;
+
+// 예전에 저장됐거나 외부에서 넘어온 음성 ID 별칭
+const VOICE_ALIASES = {
+  'ko-KR-HyunsuNeural': 'ko-KR-HyunsuMultilingualNeural',
+};
 
 function resolveVoiceId(voice) {
   if (!voice) return DEFAULT_VOICE;
-  if (VOICES.some((v) => v.id === voice)) return voice;
-  const byName = VOICES.find((v) => v.name === voice || v.id.toLowerCase().includes(String(voice).toLowerCase()));
+  const raw = String(voice).trim();
+  if (VOICE_ALIASES[raw]) return VOICE_ALIASES[raw];
+  if (VOICES.some((v) => v.id === raw)) return raw;
+  const lower = raw.toLowerCase();
+  const byId = VOICES.find((v) => v.id.toLowerCase() === lower);
+  if (byId) return byId.id;
+  const byName = VOICES.find((v) => v.name === raw || v.id.toLowerCase().includes(lower));
   return byName ? byName.id : DEFAULT_VOICE;
 }
 
@@ -53,6 +122,12 @@ function cleanForSpeech(text) {
   return String(text || '')
     .replace(/\u200b/g, '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
+    // 성우가 어색하게 읽는 이모지·해시태그·마크다운 기호·괄호는 제거
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/#[^\s#]+/g, ' ')
+    .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, ' ')
+    .replace(/[\[\]{}()<>「」『』【】]/g, ' ')
+    .replace(/[*_`~^|<>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -179,10 +254,20 @@ export async function synthesizeSpeech({ text, voice, rate, pitch } = {}) {
   let buffer = null;
   let provider = 'msedge-tts';
   let warning = null;
-  try {
-    buffer = await synthEdge(clean, voiceId, { rate: rateNum, pitch: pitchStr });
-  } catch (err) {
-    warning = `Edge 성우 음성 실패(${err?.message || err}) → Google TTS 로 대체했습니다.`;
+  let edgeErr = null;
+  // Edge 읽기 서비스가 순간적으로 끊기는 경우가 있어 한 번 더 시도한다
+  for (let attempt = 0; attempt < 2 && !buffer; attempt += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      buffer = await synthEdge(clean, voiceId, { rate: rateNum, pitch: pitchStr });
+    } catch (err) {
+      edgeErr = err;
+      // eslint-disable-next-line no-await-in-loop
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 350));
+    }
+  }
+  if (!buffer) {
+    warning = `Edge 성우 음성 실패(${edgeErr?.message || edgeErr}) → Google TTS 로 대체했습니다.`;
     try {
       buffer = await synthGoogle(clean);
       provider = 'google-tts';
@@ -214,6 +299,18 @@ export async function synthesizeSpeech({ text, voice, rate, pitch } = {}) {
   };
 }
 
+/** 미리듣기: 선택한 성우의 짧은 샘플 대사를 합성해 바로 재생할 수 있게 돌려준다 (같은 성우는 캐시). */
+export async function synthesizePreview({ voice, rate, pitch } = {}) {
+  const result = await synthesizeSpeech({ text: PREVIEW_TEXT, voice, rate, pitch });
+  const info = VOICES.find((v) => v.id === result.voice) || null;
+  return {
+    ...result,
+    preview: true,
+    previewText: PREVIEW_TEXT,
+    voiceName: info?.name || '',
+  };
+}
+
 /** 렌더링 시 저장된 audioId 를 파일 경로로 해석 (없으면 null) */
 export function resolveAudio(audioId) {
   const entry = getEntry(audioId);
@@ -227,4 +324,4 @@ export function audioDurationFromFile(filePath) {
     .catch(() => null);
 }
 
-export { DEFAULT_VOICE, DIRS, path };
+export { DEFAULT_VOICE, PREVIEW_TEXT, DIRS, path };

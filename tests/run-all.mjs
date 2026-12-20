@@ -36,25 +36,24 @@ async function test(name, fn) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function startMockGemini() {
-  const payload = {
-    scenes: [
-      { title: '훅', narration: '빌라 엘리베이터가 검사에서 지적받았다면 주목하세요.', subtitle: '검사 지적 받은\n빌라 엘리베이터', imageIndex: 0, motion: 'zoom-in', durationSec: 4 },
-      { title: '상황', narration: '노후 비상통화장치는 비상벨을 눌러도 연결되지 않는 경우가 많습니다.', subtitle: '눌러도 연결 안 되는\n비상통화장치', imageIndex: 1, motion: 'zoom-out', durationSec: 5 },
-      { title: '해결', narration: 'KC 인증 국산 신품으로 교체하고 배선을 깔끔하게 정리했습니다.', subtitle: 'KC 인증 신품 교체\n배선 정리까지', imageIndex: 2, motion: 'pan', durationSec: 5 },
-      { title: '결과', narration: '실제 통화와 비상벨 연동 테스트까지 마쳐 안전하게 작동합니다.', subtitle: '통화·비상벨 테스트\n완료', imageIndex: 3, motion: 'zoom-in', durationSec: 4 },
-      { title: 'CTA', narration: '자세한 현장 사진과 상담은 대한승강기 블로그에서 확인하세요.', subtitle: '자세한 내용은\n블로그에서 확인', imageIndex: 4, motion: 'zoom-out', durationSec: 4 },
-    ],
-    metadata: {
-      youtube: {
-        title: '강서구 빌라 엘리베이터 비상통화장치 교체 후기 #Shorts',
-        description: '검사 지적을 해결한 비상통화장치 교체 현장입니다.\n\n대한승강기 상담 환영합니다.',
-        tags: ['대한승강기', '엘리베이터', '비상통화장치', '승강기수리'],
-        hashtags: ['#대한승강기', '#엘리베이터', '#쇼츠'],
-      },
-      instagram: { caption: '빌라 엘리베이터 비상통화장치 교체 현장!', hashtags: ['#대한승강기', '#엘리베이터', '#릴스'] },
-      naver: { title: '비상통화장치 교체 현장', description: '검사 지적 해결 사례입니다.', hashtags: ['#대한승강기', '#엘리베이터', '#승강기', '#비상통화장치', '#강서구', '#여섯번째'] },
+  const baseScenes = [
+    { title: '훅', narration: '빌라 엘리베이터가 검사에서 지적받았다면 주목하세요.', subtitle: '검사 지적 받은\n빌라 엘리베이터', imageIndex: 0, motion: 'zoom-in', durationSec: 4 },
+    { title: '상황', narration: '노후 비상통화장치는 비상벨을 눌러도 연결되지 않는 경우가 많습니다.', subtitle: '눌러도 연결 안 되는\n비상통화장치', imageIndex: 1, motion: 'zoom-out', durationSec: 5 },
+    { title: '해결', narration: 'KC 인증 국산 신품으로 교체하고 배선을 깔끔하게 정리했습니다.', subtitle: 'KC 인증 신품 교체\n배선 정리까지', imageIndex: 2, motion: 'pan', durationSec: 5 },
+    { title: '결과', narration: '실제 통화와 비상벨 연동 테스트까지 마쳐 안전하게 작동합니다.', subtitle: '통화·비상벨 테스트\n완료', imageIndex: 3, motion: 'zoom-in', durationSec: 4 },
+    { title: 'CTA', narration: '자세한 현장 사진과 상담은 대한승강기 블로그에서 확인하세요.', subtitle: '자세한 내용은\n블로그에서 확인', imageIndex: 4, motion: 'zoom-out', durationSec: 4 },
+  ];
+  const metadata = {
+    youtube: {
+      title: '강서구 빌라 엘리베이터 비상통화장치 교체 후기 #Shorts',
+      description: '검사 지적을 해결한 비상통화장치 교체 현장입니다.\n\n대한승강기 상담 환영합니다.',
+      tags: ['대한승강기', '엘리베이터', '비상통화장치', '승강기수리'],
+      hashtags: ['#대한승강기', '#엘리베이터', '#쇼츠'],
     },
+    instagram: { caption: '빌라 엘리베이터 비상통화장치 교체 현장!', hashtags: ['#대한승강기', '#엘리베이터', '#릴스'] },
+    naver: { title: '비상통화장치 교체 현장', description: '검사 지적 해결 사례입니다.', hashtags: ['#대한승강기', '#엘리베이터', '#승강기', '#비상통화장치', '#강서구', '#여섯번째'] },
   };
+  const requests = [];
 
   const server = http.createServer((req, res) => {
     const m = String(req.url || '').match(/\/models\/([^/:]+):generateContent/);
@@ -62,12 +61,29 @@ async function startMockGemini() {
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
+      let prompt = '';
+      try {
+        prompt = JSON.parse(body)?.contents?.[0]?.parts?.[0]?.text || '';
+      } catch {
+        /* ignore */
+      }
+      requests.push({ model, prompt });
       if (model === 'gemini-2.5-flash') {
         res.writeHead(429, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 429, message: 'Quota exceeded for test' } }));
         return;
       }
       if (model === 'gemini-2.5-flash-lite') {
+        // 프롬프트의 목표 씬 수(권장 N개)에 맞춰 응답 씬 수를 조절한다
+        const wantMatch = prompt.match(/씬\(scenes\)은\s*\d+~\d+개\(권장\s*(\d+)개\)/);
+        const wanted = wantMatch ? Math.max(3, Math.min(8, Number(wantMatch[1]))) : 5;
+        const scenes = [];
+        for (let i = 0; i < wanted; i += 1) {
+          const last = i === wanted - 1;
+          const base = baseScenes[last ? baseScenes.length - 1 : i % (baseScenes.length - 1)];
+          scenes.push({ ...base, title: i === 0 ? '훅' : last ? 'CTA' : base.title });
+        }
+        const payload = { scenes, metadata };
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] }));
         return;
@@ -78,7 +94,7 @@ async function startMockGemini() {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
-  return { server, base: `http://127.0.0.1:${port}` };
+  return { server, base: `http://127.0.0.1:${port}`, requests };
 }
 
 async function startServer(env) {
@@ -160,6 +176,20 @@ async function main() {
       const html = await r.text();
       assert.equal(r.status, 200);
       assert.match(html, /대한쇼츠 스튜디오/);
+    });
+    await test('Gemini 모델 우선순위: 최고 모델(gemini-4-hydrogen) 1순위 + 최신→안정 폴백 순서', async () => {
+      const { res, data } = await jfetch(`${base}/api/config`);
+      assert.equal(res.status, 200);
+      assert.ok(Array.isArray(data.geminiModels));
+      assert.equal(data.geminiModels[0], 'gemini-4-hydrogen');
+      const order = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+      let prev = -1;
+      for (const m of order) {
+        const idx = data.geminiModels.indexOf(m);
+        assert.ok(idx > prev, `model order ${m} idx ${idx}`);
+        prev = idx;
+      }
+      assert.deepEqual(data.targetDurations, [30, 45, 60]);
     });
 
     section('1. 네이버 블로그 스크래핑');
@@ -270,6 +300,101 @@ async function main() {
       assert.ok(data.metadata.naver.hashtags.length <= 5);
     });
 
+    section('2-2. 목표 영상 길이(30~60초)별 구어체 대본');
+    const assertColloquial = (scenes, [minLen, maxLen]) => {
+      for (const sc of scenes) {
+        const len = [...sc.narration].length;
+        assert.ok(len >= minLen && len <= maxLen, `narration ${len}자 (${minLen}~${maxLen}): ${sc.narration}`);
+        assert.ok(!/(합니다|습니다|했습니다|입니다)[.?]?$/.test(sc.narration.trim()), `문어체 종결: ${sc.narration}`);
+        assert.ok(!/[#\p{Extended_Pictographic}]/u.test(sc.narration), `해시태그·이모지: ${sc.narration}`);
+        const lines = sc.subtitle.split('\n');
+        assert.ok(lines.length >= 1 && lines.length <= 2, `subtitle lines ${lines.length}`);
+        for (const line of lines) assert.ok([...line].length <= 14, `subtitle line too long: ${line}`);
+        assert.notEqual(sc.subtitle.replace(/\s/g, ''), sc.narration.replace(/\s/g, ''), '자막=대사 동일');
+      }
+    };
+    let script30 = null;
+    let script60 = null;
+    await test('30초 타깃: 로컬 대본 4~5씬 · 씬당 45~65자 · 구어체', async () => {
+      assert.ok(scraped, 'scrape 먼저 성공해야 함');
+      const { res, data } = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, images: scraped.images.slice(0, 6).map((i) => i.url), url: scraped.url, targetDurationSec: 30 },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.provider, 'local-fallback');
+      assert.equal(data.targetDurationSec, 30);
+      assert.equal(data.durationProfile.key, 'short');
+      assert.ok(data.scenes.length >= 4 && data.scenes.length <= 5, `scenes ${data.scenes.length}`);
+      assertColloquial(data.scenes, [45, 65]);
+      script30 = data;
+    });
+    await test('45초(기본): 로컬 대본 5~6씬 · 씬당 60~80자 · 구어체', async () => {
+      assert.ok(scraped, 'scrape 먼저 성공해야 함');
+      const { res, data } = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, images: scraped.images.slice(0, 6).map((i) => i.url), url: scraped.url },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.targetDurationSec, 45);
+      assert.ok(data.scenes.length >= 5 && data.scenes.length <= 6, `scenes ${data.scenes.length}`);
+      assertColloquial(data.scenes, [60, 80]);
+    });
+    await test('60초 타깃: 로컬 대본 7~8씬 · 씬당 65~90자 · 구어체', async () => {
+      assert.ok(scraped, 'scrape 먼저 성공해야 함');
+      const { res, data } = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, images: scraped.images.slice(0, 6).map((i) => i.url), url: scraped.url, targetDurationSec: 60 },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.targetDurationSec, 60);
+      assert.equal(data.durationProfile.key, 'long');
+      assert.ok(data.scenes.length >= 7 && data.scenes.length <= 8, `scenes ${data.scenes.length}`);
+      assertColloquial(data.scenes, [65, 90]);
+      script60 = data;
+    });
+    await test('targetDurationSec 범위 보정 (10 → 30, 120 → 60)', async () => {
+      assert.ok(scraped, 'scrape 먼저 성공해야 함');
+      const low = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, targetDurationSec: 10 },
+      });
+      assert.equal(low.res.status, 200);
+      assert.equal(low.data.targetDurationSec, 30);
+      assert.ok(low.data.scenes.length <= 5);
+      const high = await jfetch(`${base}/api/generate-script`, {
+        body: { text: scraped.text, title: scraped.title, targetDurationSec: 120 },
+      });
+      assert.equal(high.res.status, 200);
+      assert.equal(high.data.targetDurationSec, 60);
+      assert.ok(high.data.scenes.length >= 7);
+    });
+    await test('Gemini: 최고 모델부터 시도(404·429 폴백) + 60초 지침·7~8씬 그대로 유지', async () => {
+      assert.ok(scraped, 'scrape 먼저 성공해야 함');
+      const before = mock.requests.length;
+      const { res, data } = await jfetch(`${base}/api/generate-script`, {
+        body: {
+          text: scraped.text,
+          title: scraped.title,
+          images: scraped.images.slice(0, 6).map((i) => i.url),
+          url: scraped.url,
+          geminiApiKey: 'test-mock-key',
+          targetDurationSec: 60,
+        },
+      });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.provider, 'gemini');
+      assert.equal(data.model, 'gemini-2.5-flash-lite');
+      assert.equal(data.targetDurationSec, 60);
+      assert.ok(data.scenes.length >= 7 && data.scenes.length <= 8, `scenes ${data.scenes.length}`);
+      const tried = mock.requests.slice(before).map((r) => r.model);
+      assert.equal(tried[0], 'gemini-4-hydrogen', `first model ${tried[0]}`);
+      assert.ok(tried.includes('gemini-3.8-flash') && tried.includes('gemini-2.5-flash') && tried.includes('gemini-2.5-flash-lite'), tried.join(','));
+      const prompt = mock.requests.slice(before).map((r) => r.prompt).pop() || '';
+      assert.match(prompt, /60초/);
+      assert.match(prompt, /7~8개/);
+      assert.match(prompt, /구어체/);
+      assert.match(prompt, /~합니다/);
+      assert.match(prompt, /subtitle/);
+      assert.match(prompt, /65~90자/);
+    });
+
     section('3. 한국어 AI 성우 TTS');
     const ttsList = [];
     await test('여성 성우(선희) 한국어 TTS → MP3 + 실제 길이 측정', async () => {
@@ -300,6 +425,65 @@ async function main() {
     await test('빈 대사 TTS → 400', async () => {
       const { res } = await jfetch(`${base}/api/tts`, { body: { text: '   ' } });
       assert.equal(res.status, 400);
+    });
+
+    section('3-2. 무료 성우 확대 + 미리듣기 API');
+    await test('GET /api/tts/voices → 성별·톤 설명·미리듣기 문구가 있는 성우 목록', async () => {
+      const { res, data } = await jfetch(`${base}/api/tts/voices`);
+      assert.equal(res.status, 200);
+      assert.ok(Array.isArray(data.voices) && data.voices.length >= 8, `voices ${data.voices?.length}`);
+      for (const v of data.voices) {
+        assert.ok(v.id && v.name && v.gender && v.desc && v.tone, `voice fields: ${JSON.stringify(v)}`);
+        assert.ok(['여성', '남성'].includes(v.gender));
+        assert.ok(v.desc.length >= 8);
+      }
+      assert.ok(data.voices.some((v) => v.id === 'ko-KR-SunHiNeural'));
+      assert.ok(data.voices.some((v) => v.id === 'en-US-AvaMultilingualNeural'));
+      assert.ok(data.voices.some((v) => v.id === 'en-US-AndrewMultilingualNeural'));
+      assert.ok(data.voices.some((v) => v.id === 'en-US-EmmaMultilingualNeural'));
+      assert.equal(data.defaultVoice, 'ko-KR-SunHiNeural');
+      assert.equal(data.previewText, '안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!');
+    });
+    await test('POST /api/tts/preview → 신규 성우(아바) 미리듣기 MP3 (>1KB) + 캐시', async () => {
+      const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'en-US-AvaMultilingualNeural' } });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.voice, 'en-US-AvaMultilingualNeural');
+      assert.equal(data.voiceName, '아바');
+      assert.equal(data.previewText, '안녕하세요, 오늘 꼭 알아두셔야 할 핵심 포인트만 쏙쏙 정리해 드릴게요!');
+      assert.ok(data.audioUrl.startsWith('/api/audio/'));
+      assert.ok(data.durationSec > 2 && data.durationSec < 12, `dur ${data.durationSec}`);
+      const r2 = await fetch(`${base}${data.audioUrl}`);
+      assert.equal(r2.status, 200);
+      assert.match(r2.headers.get('content-type') || '', /audio\/mpeg/);
+      const buf = Buffer.from(await r2.arrayBuffer());
+      assert.ok(buf.length > 1024, `bytes ${buf.length}`);
+      const again = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'en-US-AvaMultilingualNeural' } });
+      assert.equal(again.res.status, 200);
+      assert.equal(again.data.audioId, data.audioId);
+      assert.equal(again.data.cached, true);
+    });
+    await test('등록된 모든 성우 전수 미리듣기 → 전부 msedge-tts MP3(>1KB) 생성', async () => {
+      const { data: list } = await jfetch(`${base}/api/tts/voices`);
+      for (const v of list.voices) {
+        // eslint-disable-next-line no-await-in-loop
+        const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: v.id } });
+        assert.equal(res.status, 200, `${v.id}: ${JSON.stringify(data)}`);
+        assert.equal(data.voice, v.id);
+        assert.equal(data.provider, 'msedge-tts', `${v.id} provider ${data.provider}`);
+        assert.ok(data.durationSec > 1.5, `${v.id} dur ${data.durationSec}`);
+        // eslint-disable-next-line no-await-in-loop
+        const r = await fetch(`${base}${data.audioUrl}`);
+        assert.equal(r.status, 200, v.id);
+        // eslint-disable-next-line no-await-in-loop
+        const buf = Buffer.from(await r.arrayBuffer());
+        assert.ok(buf.length > 1024, `${v.id} bytes ${buf.length}`);
+      }
+    });
+    await test('POST /api/tts/preview 알 수 없는 성우 → 기본 성우(선희)로 대체', async () => {
+      const { res, data } = await jfetch(`${base}/api/tts/preview`, { body: { voice: 'no-such-voice' } });
+      assert.equal(res.status, 200, JSON.stringify(data));
+      assert.equal(data.voice, 'ko-KR-SunHiNeural');
+      assert.ok(data.audioUrl);
     });
 
     section('4. 9:16 MP4 렌더링 (720×1280 · 성우 · 자막 · 모션 · BGM)');

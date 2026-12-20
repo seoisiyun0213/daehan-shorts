@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HttpError, errorBody } from './lib/errors.js';
 import { scrapeNaverBlog, fetchImageBuffer, parseBlogUrl, proxyUrlFor, isAllowedImageUrl } from './lib/scraper.js';
-import { generateScript } from './lib/gemini.js';
-import { synthesizeSpeech, VOICES, DEFAULT_VOICE, resolveAudio } from './lib/tts.js';
+import { generateScript, TARGET_DURATIONS, TARGET_DURATION_DEFAULT, TARGET_DURATION_MIN, TARGET_DURATION_MAX, DEFAULT_GEMINI_MODELS } from './lib/gemini.js';
+import { synthesizeSpeech, synthesizePreview, VOICES, DEFAULT_VOICE, PREVIEW_TEXT, resolveAudio } from './lib/tts.js';
 import { createRenderJob, getRenderJob, publicJob, getVideoEntry, BGM_TRACKS, BGM_DIR, ffmpegInfo } from './lib/renderer.js';
 import { saveBuffer, getEntry, storeStats, DATA_DIR } from './lib/store.js';
 import { youtubeStatus, buildAuthUrl, handleOAuthCallback, uploadToYouTube, disconnectYouTube, youtubeConfigured } from './lib/youtube.js';
@@ -53,6 +53,11 @@ app.get('/api/config', (req, res) => {
     youtube: youtubeStatus(),
     voices: VOICES,
     defaultVoice: DEFAULT_VOICE,
+    previewText: PREVIEW_TEXT,
+    targetDurations: TARGET_DURATIONS,
+    targetDurationDefault: TARGET_DURATION_DEFAULT,
+    targetDurationRange: [TARGET_DURATION_MIN, TARGET_DURATION_MAX],
+    geminiModels: DEFAULT_GEMINI_MODELS,
     bgm: BGM_TRACKS.map(({ id, name }) => ({ id, name })),
     render: { width: 720, height: 1280, fps: 30 },
   });
@@ -60,6 +65,17 @@ app.get('/api/config', (req, res) => {
 
 app.get('/api/voices', (req, res) => {
   res.json({ ok: true, voices: VOICES, defaultVoice: DEFAULT_VOICE });
+});
+
+// 무료 한국어 성우 목록 (성별·톤 설명·미리듣기 문구 포함)
+app.get('/api/tts/voices', (req, res) => {
+  res.json({
+    ok: true,
+    voices: VOICES,
+    defaultVoice: DEFAULT_VOICE,
+    previewText: PREVIEW_TEXT,
+    count: VOICES.length,
+  });
 });
 
 // ── 1. 네이버 블로그 스크래핑 ─────────────────────────────────────────────
@@ -140,8 +156,16 @@ app.get('/api/files/:id', (req, res, next) => {
 // ── 2. AI 대본·장면·메타데이터 생성 ─────────────────────────────────────────
 app.post('/api/generate-script', async (req, res, next) => {
   try {
-    const { text, title, images, url, geminiApiKey, model } = req.body || {};
-    const result = await generateScript({ text, title, images, url, apiKey: geminiApiKey || req.get('x-gemini-key'), model });
+    const { text, title, images, url, geminiApiKey, model, targetDurationSec } = req.body || {};
+    const result = await generateScript({
+      text,
+      title,
+      images,
+      url,
+      apiKey: geminiApiKey || req.get('x-gemini-key'),
+      model,
+      targetDurationSec,
+    });
     res.json(result);
   } catch (err) {
     next(err);
@@ -153,6 +177,17 @@ app.post('/api/tts', async (req, res, next) => {
   try {
     const { text, voice, rate, pitch } = req.body || {};
     const result = await synthesizeSpeech({ text, voice, rate, pitch });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// 성우 미리듣기 — 선택한 목소리로 짧은 샘플 대사를 바로 합성해 재생한다
+app.post('/api/tts/preview', async (req, res, next) => {
+  try {
+    const { voice, rate, pitch } = req.body || {};
+    const result = await synthesizePreview({ voice, rate, pitch });
     res.json(result);
   } catch (err) {
     next(err);

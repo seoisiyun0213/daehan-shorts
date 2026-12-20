@@ -10,3 +10,5 @@ uploads/
 downloads/
 coverage/
 tests/out/
+tools/out/
+assets/fonts/.uuid

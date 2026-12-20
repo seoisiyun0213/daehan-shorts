@@ -61,20 +61,24 @@ export default function SettingsModal({
 
           <label className="field">
             <span className="field-label">
-              Gemini 모델 <em>비워두면 자동 폴백</em>
+              Gemini 모델 <em>비워두면 최고 모델 우선 자동 폴백</em>
             </span>
             <input
               type="text"
               className="input"
-              placeholder="예: gemini-2.5-flash (비우면 2.5-flash → 2.0-flash 순서로 자동 시도)"
+              placeholder="예: gemini-4-hydrogen (비우면 최신 최상위 모델부터 자동 시도)"
               value={modelDraft}
               onChange={(e) => setModelDraft(e.target.value)}
             />
-            <div className="hint">모델을 하나 지정해도 실패하면 기본 안정 모델(gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash …)로 자동으로 다시 시도해요.</div>
+            <div className="hint">
+              비워두면 <strong>gemini-4-hydrogen → gemini-4-helium → gemini-helium → gemini-4-neon → gemini-4-carbon → gemini-3.8-flash → gemini-3.6-flash → gemini-3.5-flash-lite → gemini-3.1-flash → gemini-3.1-flash-lite → gemini-3.0-flash → gemini-2.5-flash → gemini-2.5-flash-lite → gemini-2.0-flash</strong> 순서로, 미지원(404)·할당량 초과(429)·오류 시 다음 모델로 자동으로 내려가며 다시 시도해요. 모델을 하나 지정해도 실패하면 같은 순서로 자동 폴백돼요.
+            </div>
           </label>
 
           <label className="field">
-            <span className="field-label">기본 성우 목소리</span>
+            <span className="field-label">
+              기본 성우 목소리 <em>{voices.length}명 · 미리듣기는 2단계 목소리 목록에서</em>
+            </span>
             <select className="input" value={voice} onChange={(e) => setVoice(e.target.value)}>
               {voices.map((v) => (
                 <option key={v.id} value={v.id}>
