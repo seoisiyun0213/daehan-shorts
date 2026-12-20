@@ -1,0 +1,12 @@
+node_modules/
+client/dist/
+.env
+.env.*
+*.log
+.DS_Store
+data/
+tmp/
+uploads/
+downloads/
+coverage/
+tests/out/

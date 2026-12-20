@@ -1,0 +1,196 @@
+# 🎬 대한쇼츠 스튜디오 (daehan-shorts)
+
+**네이버 블로그 글 하나로 9:16 세로 쇼츠 영상을 완성하는 슈퍼쇼츠 스타일 웹앱**입니다.
+블로그 URL만 넣으면 제목·본문·현장 사진을 자동으로 가져와 **AI 대본 → 한국어 AI 성우 → 9:16 MP4 렌더링 → 유튜브 쇼츠 / 인스타그램 릴스 / 네이버 클립용 제목·설명·해시태그**까지 한 화면에서 처리합니다.
+
+- 라이브: Render 배포 시 `https://daehan-shorts.onrender.com` (README 하단 "배포" 참고)
+- 저장소: `https://github.com/seoisiyun0213/daehan-shorts`
+- Render 무료 서버(512MB RAM)에서도 돌도록 **장면별 순차 인코딩·저메모리 ffmpeg 옵션**으로 설계했습니다.
+
+---
+
+## ✨ 주요 기능
+
+### 1. 네이버 블로그 자동 스크래핑
+- 입력: `blog.naver.com/아이디/글번호`, `m.blog.naver.com/아이디`, `PostView.naver?blogId=…&logNo=…`
+- 대표 주소만 넣으면 RSS/모바일 페이지에서 **최신 글**을 자동으로 찾습니다.
+- 모바일 포스트뷰 HTML을 파싱해 **제목, 본문 텍스트, 고화질 이미지(최대 966px)** 를 추출합니다. (스마트에디터 `se-main-container` / 구 에디터 `#postViewArea` 모두 지원)
+- `/api/proxy-image?url=…` 로 네이버 이미지의 Referer/CORS 차단을 우회해 미리보기·렌더링합니다. (네이버 이미지 호스트만 허용)
+- 직접 텍스트 입력, 내 사진 업로드(최대 20MB/장)도 지원합니다.
+
+### 2. AI 쇼츠 대본·장면·메타데이터 생성
+- Gemini API 사용: `process.env.GEMINI_API_KEY` 또는 화면의 **⚙️ 설정**에 브라우저 키 입력(localStorage 저장 후 요청에 포함).
+- 모델 자동 폴백: 지정 모델 → `gemini-2.5-flash` → `gemini-2.5-flash-lite` → `gemini-2.0-flash` → `gemini-2.0-flash-lite` → `gemini-1.5-flash` (429/404/5xx 시 다음 모델로)
+- 결과: 30~45초용 5~6개 장면 `{title, narration, subtitle(2줄), imageUrl, motion(zoom-in|zoom-out|pan), durationSec}` + **유튜브 쇼츠 / 인스타그램 릴스 / 네이버 클립** 제목·설명·태그·해시태그
+- API 키가 없거나 Gemini가 모두 실패해도 **규칙 기반 기본 대본**으로 바로 영상을 만들 수 있습니다.
+
+### 3. 무료 한국어 AI 성우 TTS
+- 1순위 **msedge-tts** (Microsoft Edge 읽기 기능, 무료) — `ko-KR-SunHiNeural`(선희·여성), `ko-KR-InJoonNeural`(인준·남성), `ko-KR-HyunsuMultilingualNeural`(현수·남성)
+- 실패 시 **Google TTS** 자동 폴백
+- 실제 MP3 길이를 측정해 장면 길이·자막을 자동 싱크합니다.
+
+### 4. 슈퍼쇼츠 스타일 9:16 스튜디오 편집기 & MP4 렌더링
+- 모던 다크 스튜디오 UI: 블로그 URL → AI 대본 → 씬별 대사·자막·사진·목소리·움직임 편집 → **9:16 실시간 미리보기(모션·자막·성우 음성·BGM)** → 렌더링
+- `POST /api/render-video` → 비동기 작업 → 완성된 **실제 MP4 다운로드**
+  - 720×1280 (9:16), 30fps, H.264 + AAC
+  - 장면별 줌인/줌아웃/패닝 모션 (`zoompan`)
+  - 한글 자막 번인 — **Noto Sans KR** 번들 폰트 + libass(ASS 자막)로 깨짐 없음
+  - 성우 음성 씬별 싱크 + 내장 BGM 3종(직접 합성, 저작권 걱정 없음)
+  - 저메모리: 장면별 순차 인코딩 + `-preset ultrafast -threads 2 -crf 24`
+
+### 5. 유튜브·인스타·네이버 내보내기 패널
+- **YouTube Shorts**: Google OAuth(`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI`) 설정 시 **비공개/일부공개/공개/예약** 바로 업로드. 미설정 시에도 제목·설명·태그 원클릭 복사 + YouTube Studio 업로드 창 열기 + MP4 다운로드.
+- **Instagram Reels**: 캡션·해시태그 복사 + MP4 다운로드 + 인스타그램 열기. (공식 Graph API는 비즈니스/크리에이터 계정 + Facebook 페이지 + Meta 앱 심사 필요)
+- **Naver Clip**: 제목·설명·해시태그(클립은 최대 5개) 복사 + MP4 다운로드 + 클립 크리에이터 웹(`clipcreators.naver.com/web`) 열기. (공개 업로드 API 없음)
+
+---
+
+## 🧱 기술 스택
+
+- **서버**: Node.js 20+ / Express 4 (ESM)
+- **프론트**: React 18 + Vite 5 (단일 페이지, 외부 CDN 없이 동작)
+- **미디어**: `ffmpeg-static`(ffmpeg 7 정적 빌드, libx264·libass·zoompan 포함), `music-metadata`(길이 측정), `msedge-tts`, `cheerio`
+- **배포**: Render Web Service (무료 플랜) / `render.yaml` 포함
+
+```
+daehan-shorts/
+├─ server/
+│  ├─ index.js              # Express 앱·API 라우트·정적 서빙
+│  └─ lib/
+│     ├─ scraper.js         # 네이버 블로그 스크래퍼 + 이미지 프록시 fetch
+│     ├─ gemini.js          # AI 대본 생성(모델 폴백) + 규칙 기반 기본 대본
+│     ├─ tts.js             # msedge-tts + Google TTS 폴백 + 길이 측정
+│     ├─ renderer.js        # ffmpeg 렌더 파이프라인(작업 큐·진행률)
+│     ├─ youtube.js         # YouTube OAuth + Data API v3 업로드
+│     ├─ store.js           # 임시 파일 저장소(TTL 자동 정리)
+│     └─ errors.js
+├─ client/
+│  ├─ index.html
+│  └─ src/
+│     ├─ App.jsx            # 전체 상태·흐름
+│     ├─ api.js             # fetch 래퍼·유틸
+│     ├─ styles.css         # 다크 스튜디오 테마
+│     └─ components/        # SourcePanel, SceneList, PreviewPlayer, RenderPanel, ExportPanel, SettingsModal
+├─ assets/
+│  ├─ fonts/NotoSansKR-Bold.ttf   # 한글 자막용 폰트(SIL OFL)
+│  └─ bgm/                        # 내장 BGM 3종(tools/generate-bgm.py 로 합성)
+├─ tests/run-all.mjs        # 백엔드 통합 테스트 22개
+├─ tools/generate-bgm.py    # BGM 합성 스크립트
+├─ render.yaml
+└─ package.json
+```
+
+---
+
+## 🚀 로컬 실행
+
+```bash
+npm install
+npm run build     # client/dist 생성
+npm start         # http://localhost:3000
+```
+
+개발 모드(선택):
+
+```bash
+npm run dev:server   # API 서버 :3000
+npm run dev          # Vite 개발서버 :5173 ( /api 프록시 )
+```
+
+### 환경변수 (모두 선택)
+
+| 변수 | 설명 |
+| --- | --- |
+| `GEMINI_API_KEY` | 서버 공용 Gemini API 키. 없으면 UI 설정에서 브라우저 키 입력 또는 기본 대본 사용 |
+| `GEMINI_MODELS` | 모델 순서 재정의(쉼표 구분). 기본: `gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash,gemini-2.0-flash-lite,gemini-1.5-flash` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | YouTube 업로드용 Google OAuth 클라이언트 |
+| `YOUTUBE_REDIRECT_URI` | 기본값 `${PUBLIC_URL}/api/youtube/callback` (Google Cloud Console에 동일하게 등록) |
+| `PUBLIC_URL` | 배포 도메인 (예: `https://daehan-shorts.onrender.com`) |
+| `DATA_DIR` | 임시 파일 저장 경로 (기본: OS tmpdir) |
+| `FFMPEG_PATH` | 시스템 ffmpeg를 쓰고 싶을 때 경로 지정 (기본: `ffmpeg-static`) |
+| `PORT` | 서버 포트 (Render가 자동 지정, 기본 3000) |
+
+---
+
+## 🔌 API 요약
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| GET | `/healthz` | 헬스 체크 (200 `{ok:true,…}`) |
+| GET | `/api/config` | 버전·성우·BGM·YouTube 설정 상태 |
+| POST | `/api/scrape-blog` | `{url}` → `{title, text, images:[{url,proxyUrl}], url, …}` |
+| GET | `/api/proxy-image?url=` | 네이버 이미지 프록시 |
+| POST | `/api/upload-image` | `{dataUrl}` → `{url:'/api/files/…'}` |
+| POST | `/api/generate-script` | `{text,title,images,url,geminiApiKey?,model?}` → `{scenes,metadata,provider,model,warning}` |
+| POST | `/api/tts` | `{text,voice}` → `{audioId,audioUrl,durationSec,provider}` |
+| GET | `/api/audio/:id` | TTS MP3 |
+| POST | `/api/render-video` | `{scenes:[{title,narration,subtitle,imageUrl,motion,durationSec,audioId?}],voice,bgm,bgmVolume}` → 202 `{jobId,status}` (`?wait=1` 이면 동기 대기) |
+| GET | `/api/render-video/:jobId` | 진행률·상태·결과 |
+| GET | `/api/render-video/:jobId/download` | 완성 MP4 다운로드 (`?inline=1` 재생용) |
+| GET | `/api/bgm/:id` | 내장 BGM 미리듣기 |
+| GET | `/api/youtube/status` · `/auth-url` · `/callback` | YouTube OAuth |
+| POST | `/api/youtube/upload` | `{jobId,title,description,tags,privacyStatus,publishAt?}` → `{videoId,url}` |
+
+---
+
+## ✅ 검증
+
+### 백엔드 통합 테스트 — `npm test`
+
+실제 네트워크로 아래를 끝까지 검증합니다(22개 전부 통과):
+
+- 실제 네이버 블로그(`https://m.blog.naver.com/elevator119_`) → 최신 글 스크래핑(제목·본문·사진 8장) + 이미지 프록시 200
+- 로컬 사진 업로드/조회, 잘못된 입력 400/415 처리
+- AI 대본: 키 없는 기본 대본 5씬 + 메타데이터, **모의 Gemini 서버로 모델 폴백(2.5-flash 429 → 2.5-flash-lite 200)** 검증
+- 한국어 TTS: 선희(여)·인준(남) MP3 생성 + ffprobe 길이와 API 길이 일치(±0.4초)
+- **MP4 렌더링**: 5씬 · 43.7초 · 17.8MB 실제 파일 생성 → `ffprobe`로 **h264 720×1280 30fps + aac**, 길이 일치, 다운로드 200 확인 (BGM 포함)
+- YouTube 미설정 안내(400), BGM 스트림 200
+
+```bash
+npm test
+# 테스트 산출물: tests/out/test-shorts.mp4, tts-sample.mp3, proxy-image-sample.jpg …
+```
+
+### 프론트엔드 + 헤드리스 브라우저(Playwright/Chromium)
+
+- `npm run build` 성공 (Vite 5, ~190KB JS)
+- 실제 Chromium 헤드리스로 전체 흐름 11단계 통과:
+  첫 화면 → 블로그 불러오기(사진 8장 프록시 로드) → AI 대본 5씬 생성 → 전체 성우 녹음 → 9:16 미리보기 재생 → UI 버튼으로 MP4 렌더링(720×1280 확인) → 다운로드 → 유튜브/인스타/네이버 패널·복사 → 설정 모달 → 모바일 390px 가로 넘침 없음
+- **콘솔 오류 0건 · 페이지 오류 0건 · 실패 요청 0건**
+
+---
+
+## ☁️ Render 배포
+
+1. Render 대시보드 → **New → Web Service** → **Public Git repository** 에 `https://github.com/seoisiyun0213/daehan-shorts` 입력 (또는 GitHub 연동)
+2. 설정
+   - Runtime: Node / Branch: `main` / Region: Singapore(또는 원하는 지역)
+   - Build Command: `npm install && npm run build`
+   - Start Command: `npm start`
+   - Plan: Free
+   - Health Check Path: `/healthz`
+3. 환경변수(선택): `GEMINI_API_KEY`(무료 AI Studio 키), `GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`·`YOUTUBE_REDIRECT_URI`·`PUBLIC_URL`(YouTube 업로드용)
+4. 배포 완료 후 `https://<서비스>.onrender.com/healthz` → `200 {"ok":true,...}` 확인
+
+> Render 무료 인스턴스는 15분간 요청이 없으면 잠들고 첫 요청 시 깨어나는 데 시간이 걸립니다. 임시 파일(업로드 사진·TTS·완성 영상)은 인스턴스 로컬 디스크에 최대 6시간 보관됩니다.
+
+### YouTube OAuth 설정 방법 (선택)
+1. Google Cloud Console → 프로젝트 생성 → **YouTube Data API v3** 사용 설정
+2. **OAuth 동의 화면**(External, 테스트 사용자에 본인 계정 추가) → **사용자 인증 정보 → OAuth 클라이언트 ID(웹 애플리케이션)**
+3. 승인된 리디렉션 URI에 `https://<서비스>.onrender.com/api/youtube/callback` 등록
+4. Render 환경변수에 Client ID/Secret/Redirect URI 입력 → 앱의 5번 패널에서 **YouTube 계정 연결** → 업로드
+5. 주의: Google OAuth 앱이 아직 심사 전이면 업로드 영상이 **비공개로만** 생성될 수 있습니다. 이 경우 YouTube Studio에서 직접 공개로 전환하면 됩니다.
+
+---
+
+## 📌 플랫폼 제약 안내 (앱 내에도 표시됨)
+
+- **YouTube Shorts**: 반드시 세로(9:16)·3분 이하. OAuth 설정 시 앱에서 직접 업로드, 미설정 시 복사 + Studio 업로드.
+- **Instagram Reels**: 공식 API(Instagram Graph API)는 Business/Creator 계정 + Facebook Page 연결 + Meta 앱 심사가 필요해 개인 계정 자동 업로드는 지원하지 않습니다. MP4 다운로드 + 캡션 복사 후 인스타 앱/웹에서 릴스로 올립니다.
+- **네이버 클립**: 공개 업로드 API가 없습니다. MP4 다운로드 + 제목·설명 복사 후 [클립 크리에이터 웹](https://clipcreators.naver.com/web)에서 업로드합니다. 해시태그는 최대 5개, PC 웹은 최대 7시간까지 업로드 가능합니다.
+
+## 📄 라이선스·출처
+
+- 한글 자막 폰트: **Noto Sans KR** (SIL Open Font License 1.1) — `assets/fonts/NotoSansKR-Bold.ttf`
+- 내장 BGM 3종: `tools/generate-bgm.py` 로 직접 합성한 자체 음원(저작권 제약 없음)
+- `ffmpeg-static`: ffmpeg 정적 빌드(GPL/LGPL 조건은 ffmpeg 라이선스를 따름)

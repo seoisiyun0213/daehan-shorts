@@ -1,0 +1,521 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, copyText, newId, readFileAsDataUrl } from './api.js';
+import SourcePanel from './components/SourcePanel.jsx';
+import SceneList from './components/SceneList.jsx';
+import PreviewPlayer from './components/PreviewPlayer.jsx';
+import RenderPanel from './components/RenderPanel.jsx';
+import ExportPanel from './components/ExportPanel.jsx';
+import SettingsModal from './components/SettingsModal.jsx';
+
+const LS_KEY = 'daehan-shorts:geminiKey';
+const LS_MODEL = 'daehan-shorts:geminiModel';
+const LS_VOICE = 'daehan-shorts:voice';
+
+export default function App() {
+  const [config, setConfig] = useState(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem(LS_KEY) || '');
+  const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem(LS_MODEL) || '');
+  const [voice, setVoice] = useState(() => localStorage.getItem(LS_VOICE) || 'ko-KR-SunHiNeural');
+  const [bgm, setBgm] = useState('none');
+  const [bgmVolume, setBgmVolume] = useState(0.12);
+
+  // 1. 원본 글
+  const [blogUrl, setBlogUrl] = useState('https://m.blog.naver.com/elevator119_');
+  const [source, setSource] = useState({ title: '', text: '', images: [], url: '' });
+  const [scrapeLoading, setScrapeLoading] = useState(false);
+  const [scrapeError, setScrapeError] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
+
+  // 2~3. 대본 & 장면
+  const [scriptLoading, setScriptLoading] = useState(false);
+  const [scriptWarning, setScriptWarning] = useState('');
+  const [scriptProvider, setScriptProvider] = useState('');
+  const [projectTitle, setProjectTitle] = useState('');
+  const [scenes, setScenes] = useState([]);
+  const [metadata, setMetadata] = useState(null);
+  const [ttsBusy, setTtsBusy] = useState({}); // sceneId -> bool
+  const [ttsAllProgress, setTtsAllProgress] = useState('');
+
+  // 미리보기
+  const [currentScene, setCurrentScene] = useState(0);
+  const [playing, setPlaying] = useState(false);
+
+  // 4. 렌더링
+  const [renderJob, setRenderJob] = useState(null);
+  const [rendering, setRendering] = useState(false);
+  const [renderError, setRenderError] = useState('');
+  const pollToken = useRef(0);
+
+  // 토스트
+  const [toast, setToast] = useState(null);
+  const showToast = useCallback((msg, type = 'info') => setToast({ msg, type, id: Date.now() }), []);
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    api('/api/config')
+      .then((cfg) => {
+        setConfig(cfg);
+        if (cfg.defaultVoice && !localStorage.getItem(LS_VOICE)) setVoice(cfg.defaultVoice);
+      })
+      .catch((err) => showToast(`설정을 불러오지 못했습니다: ${err.message}`, 'error'));
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('youtube') === 'connected') {
+      showToast('YouTube 계정이 연결되었습니다!', 'success');
+      window.history.replaceState({}, '', '/');
+    } else if (params.get('youtube') === 'error') {
+      showToast(`YouTube 연결 실패: ${params.get('message') || '알 수 없는 오류'}`, 'error');
+      window.history.replaceState({}, '', '/');
+    }
+  }, [showToast]);
+
+  const voices = config?.voices || [
+    { id: 'ko-KR-SunHiNeural', name: '선희', gender: '여성', desc: '밝고 또렷한 여성 성우' },
+    { id: 'ko-KR-InJoonNeural', name: '인준', gender: '남성', desc: '신뢰감 있는 남성 성우' },
+    { id: 'ko-KR-HyunsuMultilingualNeural', name: '현수', gender: '남성', desc: '부드러운 남성 성우' },
+  ];
+
+  const changeVoice = (v) => {
+    setVoice(v);
+    localStorage.setItem(LS_VOICE, v);
+  };
+
+  const totalDuration = useMemo(
+    () => Math.round(scenes.reduce((a, s) => a + (Number(s.durationSec) || 0), 0) * 10) / 10,
+    [scenes],
+  );
+
+  // ── 1. 블로그 불러오기 ────────────────────────────────────────────────
+  async function handleScrape() {
+    if (!blogUrl.trim()) {
+      setScrapeError('네이버 블로그 주소를 입력해 주세요.');
+      return;
+    }
+    setScrapeLoading(true);
+    setScrapeError('');
+    try {
+      const res = await api('/api/scrape-blog', { method: 'POST', body: { url: blogUrl.trim() } });
+      setSource({
+        title: res.title || '',
+        text: res.text || '',
+        images: (res.images || []).map((im) => ({ url: im.url, proxyUrl: im.proxyUrl })),
+        url: res.url || '',
+      });
+      showToast(`블로그 글을 불러왔어요 · 사진 ${res.imageCount}장 · ${res.charCount.toLocaleString()}자`, 'success');
+    } catch (err) {
+      setScrapeError(err.message);
+      showToast(err.message, 'error');
+    } finally {
+      setScrapeLoading(false);
+    }
+  }
+
+  async function uploadImageFile(file) {
+    if (!file.type.startsWith('image/')) throw new Error('이미지 파일만 올릴 수 있습니다.');
+    if (file.size > 20 * 1024 * 1024) throw new Error('사진은 한 장에 20MB 이하만 올릴 수 있습니다.');
+    const dataUrl = await readFileAsDataUrl(file);
+    const res = await api('/api/upload-image', { method: 'POST', body: { dataUrl, name: file.name } });
+    return { url: res.url, name: file.name, uploaded: true };
+  }
+
+  async function handleSourceFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setUploadingImage(true);
+    try {
+      const added = [];
+      for (const f of files.slice(0, 12)) {
+        // eslint-disable-next-line no-await-in-loop
+        added.push(await uploadImageFile(f));
+      }
+      setSource((prev) => ({ ...prev, images: [...prev.images, ...added] }));
+      showToast(`사진 ${added.length}장을 추가했어요.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setUploadingImage(false);
+    }
+  }
+
+  function removeSourceImage(idx) {
+    setSource((prev) => ({ ...prev, images: prev.images.filter((_, i) => i !== idx) }));
+  }
+
+  // ── 2. AI 대본 생성 ──────────────────────────────────────────────────
+  async function handleGenerate() {
+    if ((source.text || '').trim().length < 30) {
+      showToast('먼저 블로그를 불러오거나 본문을 30자 이상 입력해 주세요.', 'error');
+      return;
+    }
+    setScriptLoading(true);
+    setScriptWarning('');
+    try {
+      const res = await api('/api/generate-script', {
+        method: 'POST',
+        body: {
+          text: source.text,
+          title: source.title,
+          images: source.images.map((im) => im.url),
+          url: source.url,
+          geminiApiKey: geminiKey.trim() || undefined,
+          model: geminiModel.trim() || undefined,
+        },
+      });
+      const nextScenes = (res.scenes || []).map((sc, i) => ({
+        id: newId(),
+        title: sc.title || `장면 ${i + 1}`,
+        narration: sc.narration || '',
+        subtitle: sc.subtitle || '',
+        imageUrl: sc.imageUrl || '',
+        motion: sc.motion || 'zoom-in',
+        durationSec: sc.durationSec || 5,
+        audioId: null,
+        audioUrl: null,
+        audioDuration: null,
+      }));
+      setScenes(nextScenes);
+      setMetadata(res.metadata || null);
+      setProjectTitle(res.title || source.title || '');
+      setScriptProvider(res.provider ? `${res.provider}${res.model ? ` · ${res.model}` : ''}` : '');
+      setScriptWarning(res.warning || '');
+      setCurrentScene(0);
+      setPlaying(false);
+      setRenderJob(null);
+      showToast(res.provider === 'gemini' ? `AI가 ${nextScenes.length}개 장면 대본을 만들었어요!` : `기본 대본 ${nextScenes.length}개 장면을 만들었어요.`, 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setScriptLoading(false);
+    }
+  }
+
+  // ── 3. 장면 편집 ─────────────────────────────────────────────────────
+  function updateScene(id, patch) {
+    setScenes((prev) => prev.map((sc) => (sc.id === id ? { ...sc, ...patch } : sc)));
+  }
+
+  function moveScene(idx, dir) {
+    setScenes((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  }
+
+  function removeScene(idx) {
+    setScenes((prev) => prev.filter((_, i) => i !== idx));
+    setCurrentScene((c) => Math.max(0, Math.min(c, scenes.length - 2)));
+  }
+
+  function addScene() {
+    const imgs = source.images;
+    const img = imgs.length ? imgs[scenes.length % imgs.length].url : '';
+    setScenes((prev) => [
+      ...prev,
+      {
+        id: newId(),
+        title: `장면 ${prev.length + 1}`,
+        narration: '',
+        subtitle: '',
+        imageUrl: img,
+        motion: ['zoom-in', 'zoom-out', 'pan'][prev.length % 3],
+        durationSec: 5,
+        audioId: null,
+        audioUrl: null,
+        audioDuration: null,
+      },
+    ]);
+  }
+
+  function duplicateScene(idx) {
+    setScenes((prev) => {
+      const sc = prev[idx];
+      if (!sc) return prev;
+      const copy = { ...sc, id: newId(), audioId: null, audioUrl: null, audioDuration: null, title: `${sc.title} (복사)` };
+      const next = [...prev];
+      next.splice(idx + 1, 0, copy);
+      return next;
+    });
+  }
+
+  async function handleSceneImage(idx, file) {
+    try {
+      const up = await uploadImageFile(file);
+      setScenes((prev) => prev.map((sc, i) => (i === idx ? { ...sc, imageUrl: up.url } : sc)));
+      showToast('장면 사진을 바꿨어요.', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  async function synthesizeScene(sceneId, { silent = false } = {}) {
+    const scene = scenes.find((s) => s.id === sceneId);
+    if (!scene) return false;
+    if (!scene.narration.trim()) {
+      if (!silent) showToast('먼저 성우가 읽을 대사를 입력해 주세요.', 'error');
+      return false;
+    }
+    setTtsBusy((b) => ({ ...b, [sceneId]: true }));
+    try {
+      const res = await api('/api/tts', { method: 'POST', body: { text: scene.narration, voice } });
+      setScenes((prev) =>
+        prev.map((sc) => {
+          if (sc.id !== sceneId) return sc;
+          const synced = Math.round(Math.max(Number(sc.durationSec) || 0, (res.durationSec || 0) + 0.45) * 10) / 10;
+          return { ...sc, audioId: res.audioId, audioUrl: res.audioUrl, audioDuration: res.durationSec, durationSec: synced };
+        }),
+      );
+      if (!silent) showToast(`🎙 성우 음성 완성 (${res.durationSec}초)${res.provider === 'google-tts' ? ' · Google TTS 대체' : ''}`, 'success');
+      return true;
+    } catch (err) {
+      if (!silent) showToast(err.message, 'error');
+      return false;
+    } finally {
+      setTtsBusy((b) => {
+        const next = { ...b };
+        delete next[sceneId];
+        return next;
+      });
+    }
+  }
+
+  async function handleTtsAll() {
+    const targets = scenes.filter((s) => s.narration.trim() && !s.audioId);
+    if (!targets.length) {
+      showToast(scenes.some((s) => s.narration.trim()) ? '모든 장면에 성우 음성이 이미 입혀져 있어요.' : '먼저 대본을 만들어 주세요.', 'info');
+      return;
+    }
+    for (let i = 0; i < targets.length; i += 1) {
+      setTtsAllProgress(`성우 녹음 ${i + 1}/${targets.length}…`);
+      // eslint-disable-next-line no-await-in-loop
+      await synthesizeScene(targets[i].id, { silent: true });
+    }
+    setTtsAllProgress('');
+    showToast(`${targets.length}개 장면 성우 녹음을 마쳤어요!`, 'success');
+  }
+
+  // ── 4. MP4 렌더링 ────────────────────────────────────────────────────
+  async function handleRender() {
+    if (!scenes.length) {
+      showToast('먼저 AI 대본을 생성해 주세요.', 'error');
+      return;
+    }
+    if (!scenes.some((s) => s.subtitle.trim() || s.narration.trim())) {
+      showToast('자막이나 대사가 있는 장면이 필요합니다.', 'error');
+      return;
+    }
+    setRendering(true);
+    setRenderError('');
+    setPlaying(false);
+    const token = Date.now();
+    pollToken.current = token;
+    try {
+      const payload = {
+        scenes: scenes.map((sc) => ({
+          title: sc.title,
+          narration: sc.narration,
+          subtitle: sc.subtitle,
+          imageUrl: sc.imageUrl,
+          motion: sc.motion,
+          durationSec: Number(sc.durationSec) || 5,
+          audioId: sc.audioId || undefined,
+        })),
+        voice,
+        bgm,
+        bgmVolume,
+      };
+      const job = await api('/api/render-video', { method: 'POST', body: payload });
+      setRenderJob(job);
+      // 완료될 때까지 상태 확인
+      for (let i = 0; i < 300; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => setTimeout(r, 1500));
+        if (pollToken.current !== token) return;
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const j = await api(`/api/render-video/${job.jobId}`);
+          setRenderJob((prev) => (prev?.jobId === j.jobId ? { ...prev, ...j, stamp: Date.now() } : prev));
+          if (j.status === 'done') {
+            setRendering(false);
+            showToast('🎬 MP4 쇼츠 영상이 완성됐어요!', 'success');
+            return;
+          }
+          if (j.status === 'error') {
+            setRendering(false);
+            setRenderError(j.error || '렌더링에 실패했습니다.');
+            showToast(`렌더링 실패: ${j.error || ''}`, 'error');
+            return;
+          }
+        } catch {
+          /* 일시 오류는 계속 확인 */
+        }
+      }
+      setRendering(false);
+      setRenderError('렌더링 시간이 너무 오래 걸립니다. 다시 시도해 주세요.');
+    } catch (err) {
+      setRendering(false);
+      setRenderError(err.message);
+      showToast(err.message, 'error');
+    }
+  }
+
+  const handleCopy = async (text, label = '복사했어요') => {
+    const ok = await copyText(text);
+    showToast(ok ? `📋 ${label}` : '복사에 실패했어요. 직접 선택해 복사해 주세요.', ok ? 'success' : 'error');
+  };
+
+  const geminiActive = Boolean(geminiKey.trim() || config?.geminiConfigured);
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-logo" aria-hidden="true">
+            🎬
+          </div>
+          <div>
+            <div className="brand-title">대한쇼츠 스튜디오</div>
+            <div className="brand-sub">DAEHAN SHORTS STUDIO · 블로그 한 줄로 9:16 쇼츠 완성</div>
+          </div>
+        </div>
+        <div className="topbar-right">
+          <span className={`pill ${geminiActive ? 'pill-ok' : 'pill-off'}`}>✨ Gemini {geminiActive ? '연결됨' : '키 미설정'}</span>
+          <span className={`pill ${config?.youtube?.configured ? 'pill-ok' : 'pill-off'}`}>▶ YouTube {config?.youtube?.configured ? 'OAuth 설정됨' : '직접 업로드 모드'}</span>
+          <button type="button" className="btn btn-ghost" onClick={() => setShowSettings(true)}>
+            ⚙️ 설정
+          </button>
+        </div>
+      </header>
+
+      <main className="layout">
+        <div className="col-left">
+          <SourcePanel
+            blogUrl={blogUrl}
+            setBlogUrl={setBlogUrl}
+            onScrape={handleScrape}
+            scrapeLoading={scrapeLoading}
+            scrapeError={scrapeError}
+            source={source}
+            setSource={setSource}
+            onFiles={handleSourceFiles}
+            uploadingImage={uploadingImage}
+            onRemoveImage={removeSourceImage}
+            onGenerate={handleGenerate}
+            scriptLoading={scriptLoading}
+            scriptWarning={scriptWarning}
+            scriptProvider={scriptProvider}
+            scriptReady={scenes.length > 0}
+            voices={voices}
+            voice={voice}
+            setVoice={changeVoice}
+            geminiActive={geminiActive}
+            onOpenSettings={() => setShowSettings(true)}
+          />
+
+          {scenes.length > 0 && (
+            <SceneList
+              scenes={scenes}
+              currentScene={currentScene}
+              onSelectScene={(i) => {
+                setCurrentScene(i);
+              }}
+              onUpdate={updateScene}
+              onMove={moveScene}
+              onRemove={removeScene}
+              onDuplicate={duplicateScene}
+              onAdd={addScene}
+              onSceneImage={handleSceneImage}
+              onTts={synthesizeScene}
+              onTtsAll={handleTtsAll}
+              ttsBusy={ttsBusy}
+              ttsAllProgress={ttsAllProgress}
+              totalDuration={totalDuration}
+              voice={voice}
+              voices={voices}
+            />
+          )}
+        </div>
+
+        <div className="col-right">
+          <PreviewPlayer
+            scenes={scenes}
+            currentScene={currentScene}
+            onSceneChange={setCurrentScene}
+            playing={playing}
+            onPlayingChange={setPlaying}
+            bgm={bgm}
+            bgmVolume={bgmVolume}
+            totalDuration={totalDuration}
+            projectTitle={projectTitle}
+          />
+
+          <RenderPanel
+            scenes={scenes}
+            totalDuration={totalDuration}
+            bgm={bgm}
+            setBgm={setBgm}
+            bgmVolume={bgmVolume}
+            setBgmVolume={setBgmVolume}
+            bgmTracks={config?.bgm || []}
+            rendering={rendering}
+            renderJob={renderJob}
+            renderError={renderError}
+            onRender={handleRender}
+            onCopy={handleCopy}
+          />
+
+          <ExportPanel
+            metadata={metadata}
+            setMetadata={setMetadata}
+            projectTitle={projectTitle}
+            source={source}
+            renderJob={renderJob}
+            config={config}
+            onCopy={handleCopy}
+            onOpenSettings={() => setShowSettings(true)}
+            showToast={showToast}
+          />
+        </div>
+      </main>
+
+      <footer className="footer">
+        대한쇼츠 스튜디오 · 네이버 블로그 → AI 대본 → 한국어 성우 TTS → 9:16 MP4 → 유튜브·인스타·네이버 클립
+      </footer>
+
+      {showSettings && (
+        <SettingsModal
+          geminiKey={geminiKey}
+          setGeminiKey={(v) => {
+            setGeminiKey(v);
+            if (v) localStorage.setItem(LS_KEY, v);
+            else localStorage.removeItem(LS_KEY);
+          }}
+          geminiModel={geminiModel}
+          setGeminiModel={(v) => {
+            setGeminiModel(v);
+            if (v) localStorage.setItem(LS_MODEL, v);
+            else localStorage.removeItem(LS_MODEL);
+          }}
+          serverGeminiConfigured={Boolean(config?.geminiConfigured)}
+          voice={voice}
+          setVoice={changeVoice}
+          voices={voices}
+          onClose={() => setShowSettings(false)}
+          showToast={showToast}
+        />
+      )}
+
+      {toast && (
+        <div className={`toast toast-${toast.type}`} role="status">
+          {toast.msg}
+        </div>
+      )}
+    </div>
+  );
+}

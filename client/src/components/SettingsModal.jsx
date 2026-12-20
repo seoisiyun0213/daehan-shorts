@@ -1,0 +1,108 @@
+import { useState } from 'react';
+
+export default function SettingsModal({
+  geminiKey,
+  setGeminiKey,
+  geminiModel,
+  setGeminiModel,
+  serverGeminiConfigured,
+  voice,
+  setVoice,
+  voices,
+  onClose,
+  showToast,
+}) {
+  const [keyDraft, setKeyDraft] = useState(geminiKey || '');
+  const [modelDraft, setModelDraft] = useState(geminiModel || '');
+  const [showKey, setShowKey] = useState(false);
+
+  const save = () => {
+    setGeminiKey(keyDraft.trim());
+    setGeminiModel(modelDraft.trim());
+    showToast(keyDraft.trim() ? 'Gemini API 키를 이 브라우저에 저장했어요.' : '저장된 Gemini API 키를 지웠어요.', 'success');
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>⚙️ 설정</h2>
+          <button type="button" className="icon-btn" onClick={onClose} title="닫기">
+            ✕
+          </button>
+        </div>
+        <div className="modal-body">
+          <div className="field">
+            <span className="field-label">
+              Gemini API 키 <em>{serverGeminiConfigured ? '서버에 GEMINI_API_KEY 설정됨' : '브라우저에만 저장돼요'}</em>
+            </span>
+            <div className="row gap-sm">
+              <input
+                type={showKey ? 'text' : 'password'}
+                className="input grow"
+                placeholder="AIza... (비워두면 서버 키 또는 기본 대본 사용)"
+                value={keyDraft}
+                onChange={(e) => setKeyDraft(e.target.value)}
+                autoComplete="off"
+              />
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowKey((s) => !s)}>
+                {showKey ? '숨기기' : '보기'}
+              </button>
+            </div>
+            <div className="hint">
+              무료 키 발급:{' '}
+              <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noreferrer">
+                Google AI Studio ↗
+              </a>{' '}
+              · 키는 이 브라우저(localStorage)에만 저장되고 요청할 때 서버로 전달돼요.
+            </div>
+          </div>
+
+          <label className="field">
+            <span className="field-label">
+              Gemini 모델 <em>비워두면 자동 폴백</em>
+            </span>
+            <input
+              type="text"
+              className="input"
+              placeholder="예: gemini-2.5-flash (비우면 2.5-flash → 2.0-flash 순서로 자동 시도)"
+              value={modelDraft}
+              onChange={(e) => setModelDraft(e.target.value)}
+            />
+            <div className="hint">모델을 하나 지정해도 실패하면 기본 안정 모델(gemini-2.5-flash, gemini-2.5-flash-lite, gemini-2.0-flash …)로 자동으로 다시 시도해요.</div>
+          </label>
+
+          <label className="field">
+            <span className="field-label">기본 성우 목소리</span>
+            <select className="input" value={voice} onChange={(e) => setVoice(e.target.value)}>
+              {voices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name} ({v.gender}) — {v.desc}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="info-box">
+            <p>
+              <strong>YouTube 자동 업로드(선택)</strong> — Render 환경변수에 <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>,{' '}
+              <code>YOUTUBE_REDIRECT_URI</code>를 넣으면 플랫폼 내보내기 패널에서 계정 연결 후 비공개·예약·공개 업로드를 할 수 있어요.
+            </p>
+            <p>
+              <strong>서버 Gemini 키(선택)</strong> — <code>GEMINI_API_KEY</code>를 Render 환경변수에 넣으면 방문자 모두가 키 입력 없이 AI 대본을 쓸 수 있어요.
+            </p>
+          </div>
+        </div>
+        <div className="modal-foot">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            취소
+          </button>
+          <button type="button" className="btn btn-primary" onClick={save}>
+            저장
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
